@@ -470,15 +470,16 @@ $$;
 -- every food_translation row has a summary row, and the FK to food keeps it
 -- so), so the two hops of a localized search cannot disagree on it. A
 -- database that still has the 39-column view and the three-column version
--- of this function needs 2026-09-13_food_summary_has_portion.sql, which
+-- of search_food_translation needs 2026-09-13_food_summary_has_portion.sql, which
 -- recreates both: CREATE OR REPLACE cannot change a return type, and IF NOT
 -- EXISTS leaves the view as it is.
 --
 -- Chinese has no spaces, so the text search parser reads a name as one
 -- token. A term holding Han, kana or Hangul characters therefore matches as
--- a substring: it is split on whitespace and punctuation (which also removes
--- LIKE's wildcards) and a name has to contain every piece. No index serves
--- that; it reads the rows of the locales asked for
+-- a substring: it is split at every character that is not a letter or a
+-- digit (which also removes LIKE's wildcards) and a name has to contain
+-- every piece. A word with a leading '-' is ignored, not excluded. No index
+-- serves the match; it reads the whole table
 -- (2026-12-24_search_translation_substring_multi.sql has the measurements).
 --
 -- search_food_translation_multi is the search over several locales, one row
@@ -493,6 +494,7 @@ create or replace function search_food_translation_multi(
 returns table (food_id bigint, locale text, description text, source text, has_portion boolean)
 language sql
 stable
+parallel safe
 security invoker
 set search_path = public, pg_temp
 as $$
@@ -510,11 +512,13 @@ as $$
           and ft.locale = any (locs)
           -- A scalar subquery, so the patterns are built once per call and
           -- not once per row. The split removes every LIKE wildcard.
+          -- A word with a leading '-' is dropped first: kept, it would be
+          -- required, and only the names it should exclude would match.
           and lower(ft.description) like all ((
               select array_agg('%' || piece || '%')
               from regexp_split_to_table(
-                  lower(term),
-                  '[\s!-/:-@\[-`{-~\u00b7\u3000-\u3004\u3008-\u3020\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]+'
+                  regexp_replace(lower(term), '(^|[\s\u3000])-("[^"]*"?|\S+)', ' ', 'g'),
+                  '[^[:alnum:]\u3005-\u3007\u3040-\u309f\u30a1-\u30fa\u30fc-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0003ffff]+'
               ) as piece
               where piece <> ''
           )::text[])

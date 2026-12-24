@@ -16,26 +16,42 @@
 --    the shorter name. `locale` says which language matched.
 --    App issue simonoppowa/OpenNutriTracker#1712.
 --
--- A term with such characters is split on whitespace and punctuation, and a
--- name has to contain every piece. That split also removes LIKE's wildcards.
--- The websearch operators (quotes, `or`, a leading `-`) do not apply to it.
+-- A term with such characters is split at every character that is neither a
+-- letter, a digit nor one of them, and a name has to contain every piece.
+-- That also removes LIKE's wildcards. The websearch operators do not apply:
+--   * A word with a leading '-' is ignored. '番茄 -番茄炒蛋' returns what
+--     '番茄' returns, the excluded names among them, and a term with nothing
+--     but such words returns nothing.
+--   * `or` is a word like any other and has to be in the name.
+--   * Quotes are dropped, and the words in them match separately.
 --
--- Cost. The substring match reads the locale's rows; no index serves it.
--- pg_trgm is not installed in production, and could not help if it were: a
--- trigram needs three characters and most Chinese food words have two.
--- Measured on a local Postgres 17.12 with synthetic data, 20,834 foods in 8
--- locales (166,672 translations): 11-13 ms for a Chinese term, about 3 ms
--- for any other term before and after, 3-8 ms for a term searched in eight
--- locales. If FDC branded (~2M foods) is ever translated to Chinese, this
--- needs an index: character bigrams in a GIN index, or PGroonga.
+-- Cost. The substring match reads the whole table once, whatever the locale;
+-- no index serves it. pg_trgm is not installed in production, and could not
+-- help if it were: a trigram needs three characters and most Chinese food
+-- words have two. Measured on a local Postgres 17.12 with synthetic data,
+-- 20,834 foods in 8 locales (166,672 translations): 11-14 ms for a Chinese
+-- term, about 3 ms for any other term before and after, 17 ms for a term
+-- searched in eight locales. If FDC branded (~2M foods) is ever translated
+-- to Chinese, this needs an index: character bigrams in a GIN index, or
+-- PGroonga.
 --
--- Safe to run at any time, and to run twice: nothing is dropped, no table or
--- view is rewritten, no index is built. Released apps get the Chinese fix
--- without an update, and do not call the new function. Apply it before the
--- app version that does; that version also works without it.
+-- search_food_translation_multi is PARALLEL SAFE: it only reads, and so does
+-- every function it calls. Without the mark no statement that names it can
+-- run in parallel, and that includes search_food_translation for terms that
+-- never reach it: 0.6-2 s instead of 0.12-0.18 s for 'kartoffel' at 2M foods
+-- in two locales. At today's size it makes no difference.
+--
+-- Needs 2026-09-13_food_summary_has_portion.sql; without it this fails with
+-- "column fs.has_portion does not exist" and changes nothing.
+--
+-- Safe to run at any time after that, and to run twice: nothing is dropped,
+-- no table or view is rewritten, no index is built. Released apps get the
+-- Chinese fix without an update, and do not call the new function. Apply it
+-- before the app version that does; that version also works without it.
 --
 -- Run with:
---   psql "$SUPABASE_DB_URL" -f sql/migrations/2026-12-24_search_translation_substring_multi.sql
+--   psql "$SUPABASE_DB_URL" -v ON_ERROR_STOP=1 \
+--     -f sql/migrations/2026-12-24_search_translation_substring_multi.sql
 
 begin;
 
@@ -48,6 +64,7 @@ create or replace function search_food_translation_multi(
 returns table (food_id bigint, locale text, description text, source text, has_portion boolean)
 language sql
 stable
+parallel safe
 security invoker
 set search_path = public, pg_temp
 as $$
@@ -65,11 +82,13 @@ as $$
           and ft.locale = any (locs)
           -- A scalar subquery, so the patterns are built once per call and
           -- not once per row. The split removes every LIKE wildcard.
+          -- A word with a leading '-' is dropped first: kept, it would be
+          -- required, and only the names it should exclude would match.
           and lower(ft.description) like all ((
               select array_agg('%' || piece || '%')
               from regexp_split_to_table(
-                  lower(term),
-                  '[\s!-/:-@\[-`{-~\u00b7\u3000-\u3004\u3008-\u3020\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]+'
+                  regexp_replace(lower(term), '(^|[\s\u3000])-("[^"]*"?|\S+)', ' ', 'g'),
+                  '[^[:alnum:]\u3005-\u3007\u3040-\u309f\u30a1-\u30fa\u30fc-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0003ffff]+'
               ) as piece
               where piece <> ''
           )::text[])
