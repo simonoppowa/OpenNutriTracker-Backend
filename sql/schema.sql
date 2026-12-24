@@ -473,6 +473,75 @@ $$;
 -- of this function needs 2026-09-13_food_summary_has_portion.sql, which
 -- recreates both: CREATE OR REPLACE cannot change a return type, and IF NOT
 -- EXISTS leaves the view as it is.
+--
+-- Chinese has no spaces, so the text search parser reads a name as one
+-- token. A term holding Han, kana or Hangul characters therefore matches as
+-- a substring: it is split on whitespace and punctuation (which also removes
+-- LIKE's wildcards) and a name has to contain every piece. No index serves
+-- that; it reads the rows of the locales asked for
+-- (2026-12-24_search_translation_substring_multi.sql has the measurements).
+--
+-- search_food_translation_multi is the search over several locales, one row
+-- per food: a name titled by the term first, then the order of `locs`, then
+-- the shorter name. search_food_translation calls it for Chinese terms, so
+-- it is defined first.
+create or replace function search_food_translation_multi(
+    term      text,
+    locs      text[],
+    max_rows  int default 100
+)
+returns table (food_id bigint, locale text, description text, source text, has_portion boolean)
+language sql
+stable
+security invoker
+set search_path = public, pg_temp
+as $$
+    with matched as (
+        select ft.food_id, ft.locale, ft.description, ft.source
+        from food_translation ft
+        where term !~ '[\u3005-\u3007\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0003ffff]'
+          and ft.locale = any (locs)
+          and to_tsvector('simple', ft.description)
+              @@ websearch_to_tsquery('simple', term)
+        union all
+        select ft.food_id, ft.locale, ft.description, ft.source
+        from food_translation ft
+        where term ~ '[\u3005-\u3007\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0003ffff]'
+          and ft.locale = any (locs)
+          -- A scalar subquery, so the patterns are built once per call and
+          -- not once per row. The split removes every LIKE wildcard.
+          and lower(ft.description) like all ((
+              select array_agg('%' || piece || '%')
+              from regexp_split_to_table(
+                  lower(term),
+                  '[\s!-/:-@\[-`{-~\u00b7\u3000-\u3004\u3008-\u3020\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]+'
+              ) as piece
+              where piece <> ''
+          )::text[])
+    ),
+    titled as (
+        select m.*,
+               lower(btrim(split_part(translate(m.description, '，', ','), ',', 1)))
+                   = lower(btrim(term)) as is_title
+        from matched m
+    ),
+    best as (
+        select distinct on (t.food_id) t.*
+        from titled t
+        order by t.food_id, t.is_title desc,
+                 array_position(locs, t.locale), length(t.description)
+    )
+    select b.food_id, b.locale, b.description, b.source,
+           coalesce(fs.has_portion, false) as has_portion
+    from best b
+    left join food_summary fs on fs.food_id = b.food_id
+    order by coalesce(fs.has_portion, false) desc,
+             b.is_title desc,
+             length(b.description),
+             b.food_id
+    limit greatest(max_rows, 0)
+$$;
+
 create or replace function search_food_translation(
     term      text,
     loc       text,
@@ -484,18 +553,25 @@ stable
 security invoker
 set search_path = public, pg_temp
 as $$
-    select ft.food_id, ft.description, ft.source,
-           coalesce(fs.has_portion, false) as has_portion
-    from food_translation ft
-    left join food_summary fs on fs.food_id = ft.food_id
-    where ft.locale = loc
-      and to_tsvector('simple', ft.description)
-          @@ websearch_to_tsquery('simple', term)
-    order by coalesce(fs.has_portion, false) desc,
-             (lower(btrim(split_part(ft.description, ',', 1))) = lower(btrim(term))) desc,
-             length(ft.description),
-             ft.food_id
-    limit greatest(max_rows, 0)
+    -- Exactly one branch runs: each condition on the term alone is checked
+    -- once, before its branch reads anything.
+    (select ft.food_id, ft.description, ft.source,
+            coalesce(fs.has_portion, false) as has_portion
+     from food_translation ft
+     left join food_summary fs on fs.food_id = ft.food_id
+     where term !~ '[\u3005-\u3007\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0003ffff]'
+       and ft.locale = loc
+       and to_tsvector('simple', ft.description)
+           @@ websearch_to_tsquery('simple', term)
+     order by coalesce(fs.has_portion, false) desc,
+              (lower(btrim(split_part(ft.description, ',', 1))) = lower(btrim(term))) desc,
+              length(ft.description),
+              ft.food_id
+     limit greatest(max_rows, 0))
+    union all
+    select m.food_id, m.description, m.source, m.has_portion
+    from search_food_translation_multi(term, array[loc], max_rows) m
+    where term ~ '[\u3005-\u3007\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0003ffff]'
 $$;
 
 -- The localized path needs a second hop: the app ranks the translation
@@ -581,10 +657,13 @@ $$;
 
 revoke execute on function search_food_summary(text, text[], int) from public;
 revoke execute on function search_food_translation(text, text, int) from public;
+revoke execute on function search_food_translation_multi(text, text[], int) from public;
 revoke execute on function food_summary_by_ids(bigint[], text[]) from public;
 grant execute on function search_food_summary(text, text[], int)
     to anon, authenticated;
 grant execute on function search_food_translation(text, text, int)
+    to anon, authenticated;
+grant execute on function search_food_translation_multi(text, text[], int)
     to anon, authenticated;
 grant execute on function food_summary_by_ids(bigint[], text[])
     to anon, authenticated;
