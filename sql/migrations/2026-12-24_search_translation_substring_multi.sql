@@ -25,6 +25,10 @@
 --   * `or` is a word like any other and has to be in the name.
 --   * Quotes are dropped, and the words in them match separately.
 --
+-- The new function ends a title at ',' or at the full-width '，' of Chinese
+-- names. For other terms search_food_translation still knows only ',', since
+-- that query is unchanged. An empty or null `locs` returns no rows.
+--
 -- Cost. The substring match reads the whole table once, whatever the locale;
 -- no index serves it. pg_trgm is not installed in production, and could not
 -- help if it were: a trigram needs three characters and most Chinese food
@@ -85,7 +89,7 @@ as $$
           -- A word with a leading '-' is dropped first: kept, it would be
           -- required, and only the names it should exclude would match.
           and lower(ft.description) like all ((
-              select array_agg('%' || piece || '%')
+              select array_agg(distinct '%' || piece || '%')
               from regexp_split_to_table(
                   regexp_replace(lower(term), '(^|[\s\u3000])-("[^"]*"?|\S+)', ' ', 'g'),
                   '[^[:alnum:]\u3005-\u3007\u3040-\u309f\u30a1-\u30fa\u30fc-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0003ffff]+'
@@ -96,7 +100,7 @@ as $$
     titled as (
         select m.*,
                lower(btrim(split_part(translate(m.description, '，', ','), ',', 1)))
-                   = lower(btrim(term)) as is_title
+                   = (select lower(btrim(term))) as is_title
         from matched m
     ),
     best as (

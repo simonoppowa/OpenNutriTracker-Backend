@@ -515,7 +515,7 @@ as $$
           -- A word with a leading '-' is dropped first: kept, it would be
           -- required, and only the names it should exclude would match.
           and lower(ft.description) like all ((
-              select array_agg('%' || piece || '%')
+              select array_agg(distinct '%' || piece || '%')
               from regexp_split_to_table(
                   regexp_replace(lower(term), '(^|[\s\u3000])-("[^"]*"?|\S+)', ' ', 'g'),
                   '[^[:alnum:]\u3005-\u3007\u3040-\u309f\u30a1-\u30fa\u30fc-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0003ffff]+'
@@ -526,7 +526,7 @@ as $$
     titled as (
         select m.*,
                lower(btrim(split_part(translate(m.description, '，', ','), ',', 1)))
-                   = lower(btrim(term)) as is_title
+                   = (select lower(btrim(term))) as is_title
         from matched m
     ),
     best as (
