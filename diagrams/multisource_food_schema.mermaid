@@ -1,8 +1,8 @@
 erDiagram
     %% ==================================================
     %% Multi-source food schema: FDC (Foundation, SR Legacy,
-    %% FNDDS Survey, Branded) + BLS 4.0 + Anuvaad INDB + TBCA.
-    %% food.id ranges: FDC = fdc_id (<10M), BLS 10M+, INDB 20M+, TBCA 30M+
+    %% FNDDS Survey, Branded) + BLS 4.0 + Anuvaad INDB + TBCA + TFDA.
+    %% food.id ranges: FDC = fdc_id (<10M), BLS 10M+, INDB 20M+, TBCA 30M+, TFDA 90M+
     %% Nullability: NN = NOT NULL, NULL = nullable
     %% "FUTURE:" tag = worth importing for planned features
     %% ==================================================
@@ -10,9 +10,9 @@ erDiagram
     %% ---------- CANONICAL CORE (source-agnostic) ----------
 
     food_source {
-        text code PK "NN - fdc_foundation | fdc_sr_legacy | fdc_survey | fdc_branded | bls | indb | tbca"
+        text code PK "NN - fdc_foundation | fdc_sr_legacy | fdc_survey | fdc_branded | bls | indb | tbca | tfda"
         text name "NN - display name of the source database"
-        text license_note "NULL - CC0 (FDC), CC BY 4.0 (BLS, INDB), attribution (TBCA)"
+        text license_note "NULL - CC0 (FDC), CC BY 4.0 (BLS, INDB), attribution (TBCA), OGDL 1.0 (TFDA)"
     }
 
     food {
@@ -115,7 +115,7 @@ erDiagram
 
     food_summary {
         bigint food_id PK "NN - MATERIALIZED VIEW, app queries only this"
-        text source "NN - fdc_foundation | ... | fdc_branded | bls | indb | tbca"
+        text source "NN - fdc_foundation | ... | fdc_branded | bls | indb | tbca | tfda"
         text source_code "NN - fdc_id / source code"
         text name "NN - EN; app joins food_translation for locale"
         text short_title "NN - concise label (coalesce short_title, description)"

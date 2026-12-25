@@ -2,19 +2,21 @@
 """Validate imported food data against the ORIGINAL source files.
 
 Samples random foods from the database (or from converted CSVs) and, for
-each, re-derives the expected values straight from the raw FDC / BLS
+each, re-derives the expected values straight from the raw FDC / BLS / TFDA
 downloads - independently of the converters - then compares. Catches
 import bugs, unit-conversion drift, and truncation that a converter
 self-test would miss.
 
 Per sampled food it checks:
-    * description        == raw source name
+    * description        == raw source name (TFDA: the first English name,
+      with more after a comma where several foods share it)
     * short_title        == first comma-segment of the raw name (BLS/FDC)
     * all 24 canonical nutrients (energy, macros, minerals, vitamins)
       in food_summary == the raw values, resolved with the same
       per-nutrient priority + unit factors the converter uses (NULL-aware,
       within a 2% tolerance for import rounding)
     * BLS only: German food_translation == raw 'Lebensmittelbezeichnung'
+    * TFDA only: Traditional Chinese food_translation == raw '樣品名稱'
 
 By default it checks the Supabase tables (food + food_summary +
 food_translation) against the raw source data. Pass --csv-dir to instead
@@ -30,6 +32,9 @@ Usage:
     # offline: validate converted CSVs (no DB):
     python test_against_source.py --csv-dir out/fdc --source-dir source \
         --source fdc --samples 100
+
+    # TFDA is not sampled by default; from the DB, or offline with --csv-dir:
+    python test_against_source.py --source tfda --samples 100
 
 Requires: psycopg2-binary (for --db), openpyxl (for BLS).
 Exit code 0 = all checks passed, 1 = at least one mismatch.
@@ -47,12 +52,16 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "fdc"))
 sys.path.insert(0, str(HERE / "bls"))
+sys.path.insert(0, str(HERE / "tfda"))
 sys.path.insert(0, str(HERE / "shared"))
 
 from fdc_to_ont_csv import (CANONICAL_NUTRIENTS, SOURCE_BY_DATA_TYPE,  # noqa: E402
                             short_title as fdc_short)
 from bls_to_ont_csv import (BLS_MAPPING, parse_amount,                 # noqa: E402
                             short_title as bls_short)
+from tfda_to_ont_csv import (TFDA_MAPPING, ZH_LOCALE, english_names,   # noqa: E402
+                             parse_amount as tfda_amount,
+                             short_title as tfda_short, vitamin_a_rae)
 
 TOL = 0.02          # 2% relative tolerance for floats (rounding at import)
 
@@ -177,6 +186,46 @@ def build_bls_index(source_dir: Path):
     return idx
 
 
+# ----------------------------------------------------------------- TFDA origin
+def tfda_file(source_dir: Path):
+    hits = sorted((source_dir / "tfda").glob("tfda_*.csv"))
+    return hits[-1] if hits else None
+
+
+def build_tfda_index(source_dir: Path):
+    """TFDA code -> {name_zh, name_en, nutrients:{canonical_id: amount}}
+    from the raw long file, with TFDA_MAPPING's priority and factors."""
+    raw = {}
+    with open(tfda_file(source_dir), newline="", encoding="utf-8-sig") as fh:
+        for r in csv.DictReader(fh):
+            food = raw.setdefault(r["整合編號"].strip(), (r, {}))
+            food[1][r["分析項"].strip()] = r["每100克含量"]
+    idx = {}
+    for code, (r, cells) in raw.items():
+        values = {}
+        for component in [c for _, opts in TFDA_MAPPING for c, *_ in opts] + [
+                "視網醇當量(RE)", "視網醇", "β-胡蘿蔔素", "α-胡蘿蔔素"]:
+            amount = tfda_amount(cells.get(component, ""))
+            if amount is not None:
+                values[component] = amount
+        nutrients = {19: vitamin_a_rae(values)}
+        for nid, options in TFDA_MAPPING:
+            nutrients[nid] = next((values[c] * factor for c, _, factor
+                                   in options if c in values), None)
+        name_zh = " ".join(r["樣品名稱"].split())
+        idx[code] = {
+            "name_zh": name_zh,
+            "name_en": (english_names(r["樣品英文名稱"]) or [name_zh])[0],
+            "nutrients": nutrients,
+        }
+    return idx
+
+
+def is_name(actual, raw_name: str) -> bool:
+    """The raw name, or the raw name plus what tells it from its namesakes."""
+    return actual == raw_name or str(actual).startswith(raw_name + ", ")
+
+
 # ----------------------------------------------------------------- actual rows
 def sample_from_db(db: str, n: int, sources: list[str]):
     import psycopg2
@@ -188,10 +237,12 @@ def sample_from_db(db: str, n: int, sources: list[str]):
             select f.source, f.source_code, f.description, f.short_title,
                    (select t.description from food_translation t
                     where t.food_id = f.id and t.locale = 'de') as de,
+                   (select t.description from food_translation t
+                    where t.food_id = f.id and t.locale = %s) as zh,
                    {ncols}
             from food f join food_summary s on s.food_id = f.id
             where split_part(f.source,'_',1) = any(%s)
-            order by random() limit %s""", (list(sources), n))
+            order by random() limit %s""", (ZH_LOCALE, list(sources), n))
         cols = [c[0] for c in cur.description]
         rows = []
         for raw in cur.fetchall():
@@ -213,12 +264,14 @@ def sample_from_csv(csv_dir: Path, n: int):
             if (r.get("amount") or "").strip():
                 nut.setdefault(r["food_id"], {})[int(r["nutrient_id"])] = \
                     float(r["amount"])
-    de = {}
+    de, zh = {}, {}
     ft = csv_dir / "food_translation.csv"
     if ft.exists():
         for r in read_csv(ft):
             if r.get("locale") == "de":
                 de[r["food_id"]] = r["description"]
+            elif r.get("locale") == ZH_LOCALE:
+                zh[r["food_id"]] = r["description"]
     picks = random.sample(foods, min(n, len(foods)))
     out = []
     for r in picks:
@@ -226,7 +279,7 @@ def sample_from_csv(csv_dir: Path, n: int):
         out.append({
             "source": r["source"], "source_code": r["source_code"],
             "description": r["description"], "short_title": r["short_title"],
-            "de": de.get(r["id"]),
+            "de": de.get(r["id"]), "zh": zh.get(r["id"]),
             "nutrients": {i: vals.get(i) for i in range(1, 25)},
         })
     return out
@@ -245,12 +298,16 @@ def preflight(rows, source_dir: Path) -> None:
                               or list(source_dir.rglob("*Daten*.xlsx"))):
         sys.exit(f"error: no BLS *Daten*.xlsx under {source_dir}/bls - "
                  f"wrong --source-dir? run download_bls.py first.")
+    if "tfda" in fams and not tfda_file(source_dir):
+        sys.exit(f"error: no tfda_*.csv under {source_dir}/tfda - "
+                 f"wrong --source-dir? run download_tfda.py first.")
 
 
 def validate(rows, source_dir: Path, verbose: bool):
     preflight(rows, source_dir)
     fdc_idx = None
     bls_idx = None
+    tfda_idx = None
     checks = 0
     fails = 0
     per_source = {}          # source -> [checks, fails]
@@ -321,6 +378,21 @@ def validate(rows, source_dir: Path, verbose: bool):
             if raw["name_de"]:
                 check(r["de"] == raw["name_de"], r["source"], code,
                       "de_name", r["de"], raw["name_de"])
+        elif fam == "tfda":
+            if tfda_idx is None:
+                tfda_idx = build_tfda_index(source_dir)
+            raw = tfda_idx.get(code)
+            if not raw:
+                check(False, r["source"], code, "in-source", "missing", "present")
+                continue
+            check(is_name(r["description"], raw["name_en"]), r["source"], code,
+                  "description", r["description"], raw["name_en"])
+            check(r["short_title"] == tfda_short(r["description"]), r["source"],
+                  code, "short_title", r["short_title"],
+                  tfda_short(r["description"]))
+            check_nutrients(r["source"], code, r["nutrients"], raw["nutrients"])
+            check(is_name(r["zh"], raw["name_zh"]), r["source"], code,
+                  "zh_name", r["zh"], raw["name_zh"])
     return checks, fails, per_source, per_field
 
 
@@ -332,8 +404,9 @@ def main() -> None:
                     help="validate converted CSVs offline instead of the DB")
     ap.add_argument("--source-dir", type=Path, default=Path("source"),
                     help="raw origin data folder (default: ./source)")
-    ap.add_argument("--source", nargs="+", choices=["fdc", "bls"],
-                    default=["fdc", "bls"], help="sources to sample (DB mode)")
+    ap.add_argument("--source", nargs="+", choices=["fdc", "bls", "tfda"],
+                    default=["fdc", "bls"], help="sources to sample (DB mode; "
+                    "default: fdc bls)")
     ap.add_argument("--samples", type=int, default=50)
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("-v", "--verbose", action="store_true",
@@ -365,7 +438,7 @@ def main() -> None:
     print("  sampled per source: "
           + ", ".join(f"{s}={n}" for s, n in sorted(by_src.items())))
     print("  checks per food: description, short_title, all 24 nutrients"
-          " (+ de_name for BLS)")
+          " (+ de_name for BLS, zh_name for TFDA)")
 
     checks, fails, per_source, per_field = validate(
         rows, args.source_dir, args.verbose)
