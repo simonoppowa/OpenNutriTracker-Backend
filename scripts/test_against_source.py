@@ -59,7 +59,8 @@ from fdc_to_ont_csv import (CANONICAL_NUTRIENTS, SOURCE_BY_DATA_TYPE,  # noqa: E
                             short_title as fdc_short)
 from bls_to_ont_csv import (BLS_MAPPING, parse_amount,                 # noqa: E402
                             short_title as bls_short)
-from tfda_to_ont_csv import (TFDA_MAPPING, ZH_LOCALE, english_names,   # noqa: E402
+from tfda_to_ont_csv import (MAPPED_UNITS, TFDA_MAPPING, ZH_LOCALE,    # noqa: E402
+                             discover as tfda_file, english_names,
                              parse_amount as tfda_amount,
                              short_title as tfda_short, vitamin_a_rae)
 
@@ -187,24 +188,18 @@ def build_bls_index(source_dir: Path):
 
 
 # ----------------------------------------------------------------- TFDA origin
-def tfda_file(source_dir: Path):
-    hits = sorted((source_dir / "tfda").glob("tfda_*.csv"))
-    return hits[-1] if hits else None
-
-
 def build_tfda_index(source_dir: Path):
     """TFDA code -> {name_zh, name_en, nutrients:{canonical_id: amount}}
     from the raw long file, with TFDA_MAPPING's priority and factors."""
     raw = {}
-    with open(tfda_file(source_dir), newline="", encoding="utf-8-sig") as fh:
+    with open(tfda_file(source_dir / "tfda"), newline="", encoding="utf-8-sig") as fh:
         for r in csv.DictReader(fh):
             food = raw.setdefault(r["整合編號"].strip(), (r, {}))
             food[1][r["分析項"].strip()] = r["每100克含量"]
     idx = {}
     for code, (r, cells) in raw.items():
         values = {}
-        for component in [c for _, opts in TFDA_MAPPING for c, *_ in opts] + [
-                "視網醇當量(RE)", "視網醇", "β-胡蘿蔔素", "α-胡蘿蔔素"]:
+        for component in MAPPED_UNITS:
             amount = tfda_amount(cells.get(component, ""))
             if amount is not None:
                 values[component] = amount
@@ -298,9 +293,8 @@ def preflight(rows, source_dir: Path) -> None:
                               or list(source_dir.rglob("*Daten*.xlsx"))):
         sys.exit(f"error: no BLS *Daten*.xlsx under {source_dir}/bls - "
                  f"wrong --source-dir? run download_bls.py first.")
-    if "tfda" in fams and not tfda_file(source_dir):
-        sys.exit(f"error: no tfda_*.csv under {source_dir}/tfda - "
-                 f"wrong --source-dir? run download_tfda.py first.")
+    if "tfda" in fams:
+        tfda_file(source_dir / "tfda")           # exits when there is none
 
 
 def validate(rows, source_dir: Path, verbose: bool):

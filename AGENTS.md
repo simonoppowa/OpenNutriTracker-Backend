@@ -33,8 +33,9 @@ The app reads only the `food_summary` materialized view plus
 ## Fixed conventions
 
 - **`food.id` ranges** (avoid collisions): FDC = raw `fdc_id` (<10M),
-  BLS 10M+, INDB 20M+, TBCA 30M+, TFDA 90M+; 40M–89M are claimed by
-  open PR #14, so the next source starts at 100M+.
+  BLS 10M+, INDB 20M+, TBCA 30M+, TFDA 1,000M + its code
+  (1,010M–1,270M); next source starts at 40M+, or at 90M+ once open PR #14
+  is merged.
   `food_nutrient` id bases: BLS 20M+, INDB 30M+, TBCA 40M+, TFDA 100M+
   (50M–99M claimed by PR #14).
 - **Category ids**: FDC 1–28, WWEIA/FNDDS 1002–9999, TBCA 30001+,
@@ -46,9 +47,10 @@ The app reads only the `food_summary` materialized view plus
   with `source ∈ native | machine | community | verified`. Native names
   (BLS German) are never overwritten by machine translation; MT/LLM output
   sets `ai_generated = true`. TFDA's Traditional Chinese names are `zh-Hant`;
-  `zh` is what the app reads and is kept for Simplified names. A food whose
-  source has no English name keeps its native one as `description` (BLS,
-  TFDA).
+  `zh` is what the app reads and is kept for Simplified names. Two
+  exceptions to English: a food whose source has no English name keeps its
+  native one as `description` (BLS, TFDA), and TFDA foods that share an
+  English name get the Chinese one after a comma (`Tilapia, 台灣鯛魚片(油煎)`).
 - **Nullable = honest**: a missing nutrient stays `NULL` (maps to dart
   `double?`), never `0`. Known gaps to respect: BLS has no trans fat; INDB
   has no trans fat and no B12; TBCA has no total sugars (only *added*

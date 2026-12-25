@@ -88,11 +88,11 @@ class Converter(unittest.TestCase):
             fh.write(tail)
 
     def convert(self, sample, **kw):
-        self.write(sample, tail=kw.pop("tail", ""))
+        self.write(sample, **kw)
         self.log = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(self.log):
-            conv.convert(self.data, RELEASE, self.out, **kw)
+            conv.convert(self.data, RELEASE, self.out)
 
     def read(self, name):
         with open(self.out / f"{name}.csv", newline="", encoding="utf-8") as fh:
@@ -152,7 +152,10 @@ class Converter(unittest.TestCase):
         points = {r["nutrient_id"]: r["data_points"]
                   for r in self.read("food_nutrient")}
         self.assertEqual(points["12"], "3")
-        self.assertEqual(points["19"], "")       # calculated here
+        self.assertEqual(points["19"], "")
+        self.assertEqual({(r["origin"], r["nutrient_id"] == "19")
+                          for r in self.read("food_nutrient")},
+                         {("", False), ("calculated", True)})
 
     # -------------------------------------------------------------- names
     def test_names(self):
@@ -160,10 +163,10 @@ class Converter(unittest.TestCase):
         self.assertEqual(
             [(f["id"], f["source_code"], f["description"], f["short_title"])
              for f in self.read("food")],
-            [("90000000", "X0000001", "Test fish, 測試魚(烤)", "Test fish"),
-             ("90000001", "X0000002", "test fish, 測試魚(生)", "test fish"),
-             ("90000002", "X0000003", "Sweet potato", "Sweet potato"),
-             ("90000003", "X0000004", "無名魚", "無名魚")])
+            [("1240000001", "X0000001", "Test fish, 測試魚(烤)", "Test fish"),
+             ("1240000002", "X0000002", "test fish, 測試魚(生)", "test fish"),
+             ("1240000003", "X0000003", "Sweet potato", "Sweet potato"),
+             ("1240000004", "X0000004", "無名魚", "無名魚")])
         self.assertEqual(
             [(t["locale"], t["source"], t["description"])
              for t in self.read("food_translation")],
@@ -171,9 +174,18 @@ class Converter(unittest.TestCase):
         self.assertEqual(
             [(a["food_id"], a["locale"], a["alias"])
              for a in self.read("food_alias")],
-            [("90000000", "en", "Trial fish"),
-             ("90000002", "en", "Red yam"),
-             ("90000002", "zh-Hant", "番薯"), ("90000002", "zh-Hant", "地瓜")])
+            [("1240000001", "en", "Trial fish"),
+             ("1240000003", "en", "Red yam"),
+             ("1240000003", "zh-Hant", "番薯"),
+             ("1240000003", "zh-Hant", "地瓜")])
+
+    def test_ids_come_from_the_code(self):
+        self.assertEqual(conv.food_id("B0400401"), 1_020_400_401)
+        self.assertEqual(conv.food_id("A0000000"), 1_010_000_000)
+        self.assertLess(conv.food_id("Z9999999"), 2**31)
+        for code in ("0400401", "b0400401", "B040040", "B04004011", "B04004０1"):
+            with self.assertRaisesRegex(conv.SourceError, "food code"):
+                conv.food_id(code)
 
     def test_equal_chinese_names_get_the_content_then_the_code(self):
         def meta(content, en=""):
@@ -233,7 +245,7 @@ class Converter(unittest.TestCase):
                 sample = rows()
                 row = next(r for r in sample if r["分析項"] == "鈉")
                 row[field] = value
-                self.refused(sample, expected, skip_damaged=True)
+                self.refused(sample, expected)
 
     def test_ignored_component_with_another_unit(self):
         sample = rows()
@@ -253,7 +265,7 @@ class Converter(unittest.TestCase):
         known = [c for c in conv.KNOWN_UNITS if c != "鈉"]
         self.refused(rows(known), "no rows for ['鈉']")
 
-    def test_damaged_rows_are_refused_or_left_out(self):
+    def test_damaged_rows_are_refused(self):
         def second_value(sample, row):
             sample.append({**row, "每100克含量": "60"})
         damages = {
@@ -270,14 +282,6 @@ class Converter(unittest.TestCase):
                 damage(sample, next(r for r in sample if r["分析項"] == "鈉"
                                     and r["整合編號"] == "X0000001"))
                 self.refused(sample, "1 damaged rows", expected)
-                self.convert(sample, skip_damaged=True)
-                self.assertIn(expected, self.log.getvalue())
-                sodium = self.nutrients()["X0000001"].get(12)
-                self.assertEqual(sodium,
-                                 59 if damage is second_value else None)
-                for f in self.out.iterdir():
-                    f.unlink()
-                self.out.rmdir()
 
     def test_cut_off_last_row(self):
         self.refused(rows(), "3 fields instead of 17", tail='"魚類","樣","X1"\n')
@@ -324,9 +328,10 @@ class Downloader(unittest.TestCase):
                 dl.extract(self.zip(*members), self.dir)
 
     def test_refuses_an_unset_date(self):
-        path = self.zip(("a.csv", b"abc"), when=(1980, 1, 1, 0, 0, 0))
-        with self.assertRaisesRegex(ValueError, "release date"):
-            dl.extract(path, self.dir)
+        for when in ((1980, 1, 1, 0, 0, 0), (1980, 0, 0, 0, 0, 0)):
+            path = self.zip(("a.csv", b"abc"), when=when)
+            with self.assertRaisesRegex(ValueError, "release date"):
+                dl.extract(path, self.dir)
 
     def test_size_limits_leave_nothing_behind(self):
         dest = self.dir / "tfda"
@@ -354,7 +359,8 @@ class Downloader(unittest.TestCase):
         dl.check_url(dl.URL)
 
     def test_failure_is_an_error_message(self):
-        for error in (OSError("reset"), dl.http.client.IncompleteRead(b"")):
+        for error in (OSError("reset"), dl.http.client.IncompleteRead(b""),
+                      dl.zlib.error("bad data"), RuntimeError("encrypted")):
             with mock.patch.object(dl, "download", side_effect=error), \
                     mock.patch.object(sys, "argv", ["x", "--output",
                                                     str(self.dir)]):

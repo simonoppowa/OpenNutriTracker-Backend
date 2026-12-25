@@ -9,7 +9,7 @@ Emitted CSVs:
     food_source.csv       (1 row: tfda, with the licence's attribution)
     nutrient_mapping.csv  (source='tfda'; codes are the published names)
     food_category.csv     (published food groups, in Chinese, ids 90001+)
-    food.csv              (ids from 90_000_000; English names)
+    food.csv              (ids 1_000_000_000 + the code, see food_id)
     food_translation.csv  (native Traditional Chinese names, 'zh-Hant')
     food_alias.csv        (the other published English and Chinese names)
     food_nutrient.csv     (canonical nutrients, ids from 100_000_000)
@@ -40,35 +40,36 @@ The file is refused, and nothing is written, when its columns, a component
 or a unit differ from what is listed below: a unit that changed silently
 would be wrong by a factor of 1000. Damaged rows (wrong number of fields,
 no code or name, text instead of a number, two different values for the same
-thing) are listed and refused too, unless --skip-damaged is given.
+thing) are listed and refused too.
 
 Mapping notes
 -------------
-Facts marked (checked) were computed on the 123 foods that are complete in
-the first 256 KiB of the October 2026 file. The dataset page has no
-description of the components.
+Facts marked (checked, n) hold for the n foods with a value above 0 among
+the 123 that are complete in the first 256 KiB of the October 2026 file. The
+dataset page has no description of the components.
 
 * Energy = 修正熱量 ("corrected energy"), then 熱量. The publisher does not
-  explain the difference. (checked) The two are equal without fibre, and
+  explain the difference. (checked, 8) The two are equal without fibre, and
   with fibre the corrected value is lower by 2 kcal per gram, which is how
   Taiwan's labelling rules and BLS count fibre.
 * Carbohydrates = 總碳水化合物, TOTAL carbohydrate including fibre, as FDC;
-  BLS and TBCA give available carbohydrate. (checked) It is 100 minus
+  BLS and TBCA give available carbohydrate. (checked, 123) It is 100 minus
   water, protein, fat and ash.
-* Sugars = 糖質總量. (checked) It is the sum of the six sugars measured:
+* Sugars = 糖質總量. (checked, 12) It is the sum of the six sugars measured:
   glucose, fructose, galactose, maltose, sucrose, lactose.
 * Saturated fat = 脂肪酸S總量 (mg), then 飽和脂肪, the same value in g rounded
   to one decimal (checked). MUFA (脂肪酸M總量), PUFA (脂肪酸P總量) and trans
   fat (反式脂肪) are published in mg only -> x 0.001.
-* Vitamin A: published as RE (視網醇當量), canonical is RAE. (checked) RE =
-  retinol + beta-carotene/6 + alpha-carotene/12; RAE counts the carotenes
+* Vitamin A: published as RE (視網醇當量), canonical is RAE. RE =
+  retinol + beta-carotene/6 (checked, 3) + alpha-carotene/12 (checked, 1); RAE counts the carotenes
   half as much. So RAE = RE - beta-carotene/12 - alpha-carotene/24, or
   (RE + retinol)/2 where carotene was not measured. A food with RE alone,
   or with values that contradict each other, gets no vitamin A: RE can be
   twice the RAE of a plant food.
-* Vitamin D = 維生素D總量(ug). (checked) The I.U. row is 40 x that value.
+* Vitamin D = 維生素D總量(ug). (checked, 1) The I.U. row is 40 x that value.
 * Niacin = 菸鹼素, vitamin B6 = 維生素B6, both mg; B12 in ug.
-* origin stays empty: the file does not say how a value was obtained.
+* origin stays empty, as the file does not say how a value was obtained;
+  only vitamin A is 'calculated', here.
   data_points = 樣本數 where it is above 0.
 
 Names
@@ -96,7 +97,7 @@ from collections import Counter
 from datetime import date
 from pathlib import Path
 
-FOOD_ID_BASE = 90_000_000          # 40M-89M are taken by open PR #14
+FOOD_ID_BASE = 1_000_000_000       # + the code, see food_id
 NUTRIENT_ID_BASE = 100_000_000
 CATEGORY_ID_BASE = 90_000
 ZH_LOCALE = "zh-Hant"
@@ -179,6 +180,15 @@ class SourceError(Exception):
     """The input is not what this converter was written for."""
 
 
+def food_id(code: str) -> int:
+    """'B0400401' -> 1_020_400_401. From the code and not from the position
+    in the file, so that a food keeps its id in the next release and names
+    reviewed for this one still belong to it."""
+    if not re.fullmatch(r"[A-Z][0-9]{7}", code):
+        raise SourceError(f"food code {code!r} is not a letter and 7 digits")
+    return FOOD_ID_BASE + (ord(code[0]) - 64) * 10_000_000 + int(code[1:])
+
+
 def clean(value: str) -> str:
     """Collapse whitespace, including the ideographic space."""
     return " ".join(value.split())
@@ -236,7 +246,7 @@ def make_distinct(names: list[str], *extras: list[str]) -> list[str]:
     return names
 
 
-def read_foods(data_csv: Path, skip_damaged: bool = False) -> dict[str, dict]:
+def read_foods(data_csv: Path) -> dict[str, dict]:
     """code -> {meta, values, samples}, the last two by component. Only
     mapped components are kept. Raises SourceError as described in the docstring."""
     foods: dict[str, dict] = {}
@@ -315,12 +325,10 @@ def read_foods(data_csv: Path, skip_damaged: bool = False) -> dict[str, dict]:
         text = "\n".join(f"  {d}" for d in damaged[:20])
         if len(damaged) > 20:
             text += f"\n  ... and {len(damaged) - 20:,} more"
-        if not skip_damaged:
-            raise SourceError(f"{len(damaged):,} damaged rows:\n{text}\n"
-                              "Download the file again. If they are still "
-                              "there, --skip-damaged leaves them out.")
-        print(f"  note: left out {len(damaged):,} damaged rows:\n{text}",
-              file=sys.stderr)
+        raise SourceError(f"{len(damaged):,} damaged rows:\n{text}\n"
+                          "Download the file again. If they are still there, "
+                          "decide what they mean and handle them in "
+                          "read_foods.")
     if missing := sorted(set(MAPPED_UNITS) - found):
         raise SourceError(f"the file has no rows for {missing}")
     return foods
@@ -352,10 +360,9 @@ def license_note(release: date) -> str:
         "Open Government Data License: https://data.gov.tw/license")
 
 
-def convert(data_csv: Path, release: date, out_dir: Path,
-            skip_damaged: bool = False) -> None:
-    source = read_foods(data_csv, skip_damaged)
-    codes = sorted(source)                       # stable whatever the row order
+def convert(data_csv: Path, release: date, out_dir: Path) -> None:
+    source = read_foods(data_csv)
+    codes = sorted(source)
     metas = [source[c]["meta"] for c in codes]
     names_en, names_zh = name_foods(metas, codes)
     groups = sorted({m[CATEGORY] for m in metas if m[CATEGORY]})
@@ -364,9 +371,9 @@ def convert(data_csv: Path, release: date, out_dir: Path,
     foods, translations, aliases, food_nutrients = [], [], [], []
     no_rae = 0
     for i, (code, meta) in enumerate(zip(codes, metas)):
-        food_id = FOOD_ID_BASE + i
+        fid = food_id(code)
         foods.append({
-            "id": food_id,
+            "id": fid,
             "source": "tfda",
             "source_code": code,
             "description": names_en[i],
@@ -374,38 +381,38 @@ def convert(data_csv: Path, release: date, out_dir: Path,
             "food_category_id": category_id.get(meta[CATEGORY], ""),
             "publication_date": "",
         })
-        translations.append({"food_id": food_id, "locale": ZH_LOCALE,
+        translations.append({"food_id": fid, "locale": ZH_LOCALE,
                              "description": names_zh[i], "source": "native"})
         for locale, names in (
                 ("en", english_names(meta[NAMES_EN])),
                 (ZH_LOCALE, [meta[NAME_ZH],
                              *split_names(meta[COMMON_ZH], ",，、;；")])):
             # the first one is the food's name already
-            aliases += [{"food_id": food_id, "locale": locale, "alias": n,
+            aliases += [{"food_id": fid, "locale": locale, "alias": n,
                          "source": "derived"}
                         for n in list(dict.fromkeys(names))[1:]]
 
         values, samples = source[code]["values"], source[code]["samples"]
-        amounts = {}                             # nutrient id -> (amount, samples)
+        amounts = {}            # nutrient id -> (amount, samples, origin)
         for nid, options in TFDA_MAPPING:
             for component, _unit, factor in options:
                 if component in values:
                     amounts[nid] = (values[component] * factor,
-                                    samples.get(component, ""))
+                                    samples.get(component, ""), "")
                     break                        # first available option wins
         rae = vitamin_a_rae(values)
         if rae is not None:
-            amounts[VITA_ID] = (rae, "")
+            amounts[VITA_ID] = (rae, "", "calculated")
         elif RE in values:
             no_rae += 1
         for nid in sorted(amounts):
-            amount, n = amounts[nid]
+            amount, n, origin = amounts[nid]
             food_nutrients.append({
                 "id": NUTRIENT_ID_BASE + len(food_nutrients),
-                "food_id": food_id,
+                "food_id": fid,
                 "nutrient_id": nid,
                 "amount": round(amount, 6),
-                "origin": "",
+                "origin": origin,
                 "reference": "",
                 "data_points": n,
                 "min": "",
@@ -494,18 +501,16 @@ def main() -> None:
                     help="folder from download_tfda.py (default: ./source/tfda)")
     ap.add_argument("--release", default=None,
                     help="release date YYYY-MM-DD (default: from the file name)")
-    ap.add_argument("--skip-damaged", action="store_true",
-                    help="leave damaged rows out instead of stopping")
     ap.add_argument("--output", required=True, type=Path)
     args = ap.parse_args()
 
     data = args.data or discover(args.source_dir)
-    if not data.exists():
-        sys.exit(f"error: {data} not found")
+    if not data.is_file():
+        sys.exit(f"error: {data} is not a file")
     release = release_date(args.release, data)
     print(f"data:    {data}\nrelease: {release}")
     try:
-        convert(data, release, args.output, args.skip_damaged)
+        convert(data, release, args.output)
     except (SourceError, UnicodeDecodeError, csv.Error) as e:
         sys.exit(f"error: {e}\nNothing was written.")
 

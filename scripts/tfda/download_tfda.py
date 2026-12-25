@@ -45,6 +45,7 @@ import sys
 import tempfile
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -96,10 +97,13 @@ def extract(zip_path: Path, dest_dir: Path) -> Path:
             raise ValueError("expected exactly one .csv in the zip, found "
                              f"{[i.filename for i in members]}")
         info = members[0]
-        released = datetime.date(*info.date_time[:3])
-        if released.year < 2016:                 # dataset published 2016;
-            raise ValueError("the zip has no usable release date "  # 1980 = unset
-                             f"({released}) - unpack it by hand as "
+        try:
+            released = datetime.date(*info.date_time[:3])
+        except ValueError:                       # month or day 0
+            released = datetime.date.min
+        if released.year < 2016:                 # dataset published 2016
+            raise ValueError("the zip has no usable release date "
+                             f"{info.date_time[:3]} - unpack it by hand as "
                              "tfda_YYYY-MM-DD.csv with the update date shown "
                              "on https://data.gov.tw/dataset/8543")
         dest_dir.mkdir(parents=True, exist_ok=True)
@@ -136,8 +140,9 @@ def main() -> None:
                 zip_path = Path(tmp) / "tfda.zip"
                 download(URL, zip_path)
             target = extract(zip_path, dest)
-    except zipfile.BadZipFile as e:
-        sys.exit(f"error: not a complete zip file ({e}) - run again, or save "
+    # RuntimeError: encrypted, or a compression zipfile does not know
+    except (zipfile.BadZipFile, zlib.error, RuntimeError) as e:
+        sys.exit(f"error: not a usable zip file ({e}) - run again, or save "
                  "the CSV zip from https://data.gov.tw/dataset/8543 in a "
                  "browser and pass it with --zip")
     except (OSError, ValueError, http.client.HTTPException) as e:
