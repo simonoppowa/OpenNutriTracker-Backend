@@ -11,6 +11,7 @@ CSV under each source's out folder:
     <out-dir>/bls/food_translation_<locale>.csv
     <out-dir>/indb/food_translation_<locale>.csv
     <out-dir>/tbca/food_translation_<locale>.csv
+    <out-dir>/tfda/food_translation_<locale>.csv
 
 Only foods that DON'T already have a translation for the target locale are
 translated, so BLS German native names are skipped for --target de and
@@ -145,7 +146,7 @@ def main() -> None:
     ap.add_argument("--api-key", default=os.environ.get("DEEPL_API_KEY"),
                     help="DeepL API key (default: $DEEPL_API_KEY)")
     ap.add_argument("--source", nargs="+", default=None,
-                    help="limit to these source families (fdc bls indb tbca)")
+                    help="limit to these source families (fdc bls indb tbca tfda)")
     ap.add_argument("--out-dir", type=Path, default=Path("out"),
                     help="base output dir; CSVs go to <out-dir>/<source>/ "
                          "(default: ./out)")
