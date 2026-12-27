@@ -1,0 +1,39 @@
+id,name,unit_name,nutrient_nbr,rank
+2047,Energy (Atwater General Factors),KCAL,957,280.0
+2048,Energy (Atwater Specific Factors),KCAL,958,290.0
+1003,Protein,G,203,600.0
+1004,Total lipid (fat),G,204,800.0
+1005,"Carbohydrate, by difference",G,205,1110.0
+1008,Energy,KCAL,208,300.0
+1018,"Alcohol, ethyl",G,221,18200.0
+1057,Caffeine,MG,262,18300.0
+1089,"Iron, Fe",MG,303,5400.0
+1098,"Copper, Cu",MG,312,6000.0
+1101,"Manganese, Mn",MG,315,6100.0
+1103,"Selenium, Se",UG,317,6200.0
+1109,Vitamin E (alpha-tocopherol),MG,323,7905.0
+1165,Thiamin,MG,404,6400.0
+1166,Riboflavin,MG,405,6500.0
+1167,Niacin,MG,406,6600.0
+1170,Pantothenic acid,MG,410,6700.0
+1177,"Folate, total",UG,417,6900.0
+1180,"Choline, total",MG,421,7220.0
+1183,Vitamin K (Menaquinone-4),UG,428,8950.0
+1184,Vitamin K (Dihydrophylloquinone),UG,429,8900.0
+1185,Vitamin K (phylloquinone),UG,430,8800.0
+1186,Folic acid,UG,431,7000.0
+1187,"Folate, food",UG,432,7100.0
+1190,"Folate, DFE",UG,435,7200.0
+1242,"Vitamin E, added",MG,573,7920.0
+1269,PUFA 18:2,G,618,13100.0
+1270,PUFA 18:3,G,619,13900.0
+1272,PUFA 22:6 n-3 (DHA),G,621,15300.0
+1278,PUFA 20:5 n-3 (EPA),G,629,15000.0
+1293,"Fatty acids, total polyunsaturated",G,646,12900.0
+1316,"PUFA 18:2 n-6 c,c",G,675,13200.0
+1321,"PUFA 18:3 n-6 c,c,c",G,685,14100.0
+1404,"PUFA 18:3 n-3 c,c,c (ALA)",G,851,14000.0
+2016,PUFA 18:2 c,G,831,13150.0
+2018,PUFA 18:3 c,G,833,13910.0
+2023,PUFA 20:5c,G,837,14950.0
+2025,PUFA 22:6 c,G,839,15250.0

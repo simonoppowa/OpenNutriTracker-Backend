@@ -1,0 +1,24 @@
+Index,Nährstoffcode / Component code,Nährstoffbezeichnung,Component name,Einheit / Unit,Nährstoffgruppe,Component group,Formeln / Formula,Formelanwendung / Formula application
+2,ENERCC,Energie (Kilokalorien),Energy (kilocalorie),kcal,Energie,Energy,ENERCC[kcal] = 4*PROT625[g] + 4*(CHO[g] - POLYL[g]) + 9*FAT[g] + 7*ALC[g] + 3*OA[g] + 2.4*POLYL[g] + 2*OLSAC[g] + 2*FIBT[g],immer berechnet / always calculated
+4,PROT625,"Protein (Nx6,25)",Protein (Nx6.25),g,Makronährstoffe,Proximate composition,PROT625[g]=NT[g]*6.25,teilweise berechnet / partially calculated
+5,FAT,Fett,Fat,g,Makronährstoffe,Proximate composition,,
+6,CHO,"Kohlenhydrate, verfügbar","Carbohydrate, available",g,Makronährstoffe; Kohlenhydrate (ohne Ballaststoffe),Proximate composition; Carbohydrates (without dietary fibre),CHO[g] = SUGAR[g] + STARCH[g] + OLSAC[g] + POLYL[g],immer berechnet / always calculated
+8,ALC,Alkohol (Ethanol),Alcohol (Ethanol),g,Makronährstoffe,Proximate composition,,
+19,VITE,Vitamin E (Alpha-Tocopherol),Vitamin E (alpha-tocopherol),mg,Fettlösliche Vitamine,Fat-soluble vitamins,VITE[mg] = TOCPHA[mg],
+25,VITK,Vitamin K,Vitamin K,µg,Fettlösliche Vitamine,Fat-soluble vitamins,VITK[µg] = VITK1[µg] + VITK2[µg],teilweise berechnet / partially calculated
+26,VITK1,Vitamin K1 (Phyllochinon),Vitamin K1 (phylloquinone),µg,Fettlösliche Vitamine,Fat-soluble vitamins,,
+27,VITK2,Vitamin K2 (Menachinone),Vitamin K2 (menaquinone),µg,Fettlösliche Vitamine,Fat-soluble vitamins,,
+28,THIA,Vitamin B1 (Thiamin),Vitamin B1 (thiamine),mg,Wasserlösliche Vitamine,Water-soluble vitamins,,
+29,RIBF,Vitamin B2 (Riboflavin),Vitamin B2 (riboflavin),mg,Wasserlösliche Vitamine,Water-soluble vitamins,,
+31,NIA,Niacin,Niacin,mg,Wasserlösliche Vitamine,Water-soluble vitamins,,
+32,PANTAC,Pantothensäure,Pantothenic acid,mg,Wasserlösliche Vitamine,Water-soluble vitamins,,
+33,VITB6,Vitamin B6,Vitamin B6,µg,Wasserlösliche Vitamine,Water-soluble vitamins,,
+35,FOL,Folat-Äquivalent,Folate equivalent,µg,Wasserlösliche Vitamine,Water-soluble vitamins,FOL[µg] = FOLFD[µg] + 1.7*FOLAC[µg],immer berechnet / always calculated
+36,FOLFD,Folat,Folate,µg,Wasserlösliche Vitamine,Water-soluble vitamins,,
+37,FOLAC,"Folsäure, synthetisch","Folic acid, synthetic",µg,Wasserlösliche Vitamine,Water-soluble vitamins,,
+51,CU,Kupfer,Copper,µg,Elemente,Elements,,
+52,MN,Mangan,Manganese,µg,Elemente,Elements,,
+105,F18:3CN3,Fettsäure C18:3 n-3 all-cis (Alpha-Linolensäure),Fatty acid C18:3 n-3 all-cis (alpha-linolenic acid),g,Fettsäuren,Fatty acids,,
+107,F20:5CN3,Fettsäure C20:5 n-3 all-cis (Eicosapentaensäure),Fatty acid C20:5 n-3 all-cis (eicosapentanoic acid),g,Fettsäuren,Fatty acids,,
+109,F22:6CN3,Fettsäure C22:6 n-3 all-cis (Docosahexaensäure),Fatty acid C22:6 n-3 all-cis (docosahexanoic acid),g,Fettsäuren,Fatty acids,,
+111,F18:2CN6,"Fettsäure C18:2 n-6 cis, cis (Linolsäure)","Fatty acid C18:2 n-6 cis,cis (linoleic acid)",g,Fettsäuren,Fatty acids,,

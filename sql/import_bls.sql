@@ -11,6 +11,17 @@
 -- ============================================================
 
 \timing on
+\set ON_ERROR_STOP on
+
+-- The CSVs use nutrients 25-42. Without them the import below would fail
+-- after the delete has already removed the old BLS foods.
+do $$
+begin
+    if (select count(*) from nutrient where id between 1 and 42) < 42 then
+        raise exception 'nutrients missing: run '
+            'sql/migrations/2026-12-27_extended_nutrients.sql first';
+    end if;
+end $$;
 
 -- ---- 0. Remove any previous BLS import (idempotent re-runs) --
 -- Cascades wipe BLS rows in food_nutrient / food_translation etc.

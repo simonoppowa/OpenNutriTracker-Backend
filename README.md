@@ -9,7 +9,9 @@ Each national food database is downloaded, converted to a common set of
 CSVs, and bulk-loaded into shared tables. The Flutter app reads only the
 `food_summary` materialized view (24 per-100g nutrients matching
 `MealNutrimentsDBO`, default serving, image URLs, tags) plus
-`food_translation` for i18n.
+`food_translation` for i18n. 18 more nutrients (B vitamins, folate, E, K1,
+trace minerals, choline, omega-3/6, caffeine, alcohol) come from
+`extended_nutrients_by_food_ids(ids)`, for the foods about to be shown.
 
 ## Data sources
 
@@ -104,7 +106,8 @@ python3 shared/translate_all.py --target de
 ### Converters (raw source → Supabase CSVs)
 Each turns one source into the shared CSV set (`food`, `food_nutrient`,
 `food_portion`, `food_translation`, ...) matching `sql/schema.sql`.
-All map to the 24 canonical nutrients and normalize units at import.
+All map to the canonical nutrients (FDC and BLS to all 42, the others to
+the first 24) and normalize units at import.
 - **`fdc/fdc_to_ont_csv.py`** — FDC Foundation / SR Legacy / FNDDS /
   Branded. Accepts extracted dirs, official zips, or `--source-dir`
   (defaults to `./source`). Handles the FNDDS legacy nutrient-number
@@ -160,9 +163,14 @@ All map to the 24 canonical nutrients and normalize units at import.
   `python3 scripts/shared/test_review_translations.py`.
 - **`test_against_source.py`** — samples random foods from Supabase (or a
   converted CSV dir with `--csv-dir`) and validates each against the raw
-  source files: description, short_title, all 24 nutrients (re-derived via
+  source files: description, short_title, all 42 nutrients (re-derived via
   each source's mapping + unit factors), and BLS German names. Exit 1 on
   any mismatch; `-v` logs every check.
+
+- **`test_extended_nutrients.py`** — converts small fixtures cut from the
+  real FDC and BLS files, and runs the migration, the import and the undo
+  for nutrients 25–42 on a throwaway local Postgres (skipped if none is
+  installed).
 
 ```bash
 cd scripts
@@ -175,6 +183,11 @@ python3 test_against_source.py --source-dir source --samples 50   # vs Supabase
   materialized view, and the `food-images` storage bucket.
 - **`import_fdc.sql`**, **`import_bls.sql`** — psql `\copy` alternatives
   to `import_fdc.py` (client-side; run with `psql`, not the dashboard).
+- **`import_extended_nutrients.sql`** — adds nutrients 25–42 to a database
+  that is already in use. The full imports empty `food` first, which also
+  deletes all translations and reviewed portion labels; this one only
+  writes `food_nutrient` rows. Needs
+  `migrations/2026-12-27_extended_nutrients.sql`.
 
 ## Repo layout
 

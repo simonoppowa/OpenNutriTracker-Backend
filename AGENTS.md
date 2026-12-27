@@ -11,7 +11,8 @@ canonical schema, consumed by the Flutter app
 [OpenNutriTracker](https://github.com/simonoppowa/OpenNutriTracker). Each
 source is downloaded, converted to a shared set of CSVs, and bulk-loaded.
 The app reads only the `food_summary` materialized view plus
-`food_translation`.
+`food_translation`, and `extended_nutrients_by_food_ids()` for the
+nutrients beyond the first 24.
 
 ## Architecture invariants (do not break)
 
@@ -22,8 +23,12 @@ The app reads only the `food_summary` materialized view plus
 - **The app queries only `food_summary`** (a materialized view pivoting the
   24 canonical nutrients + default serving + image URLs + tags) and
   `food_translation`. Everything else is import-time only.
-- **Exactly 24 canonical nutrients**, ids 1–24, matching the app's
-  `MealNutrimentsDBO` (1 = energy_kcal ... 24 = niacin). The list lives in
+- **42 canonical nutrients.** Ids 1–24 match the app's
+  `MealNutrimentsDBO` (1 = energy_kcal ... 24 = niacin) and are the columns
+  of `food_summary`. Ids 25–42 (B1, B2, B5, folate, E, K1, copper,
+  manganese, selenium, choline, omega-3/6, caffeine, alcohol) are served by
+  `extended_nutrients_by_food_ids(ids)` only, so that search results do not
+  grow. Ids are stored data: append, never renumber. The list lives in
   `scripts/fdc/fdc_to_ont_csv.py` (`CANONICAL_NUTRIENTS`); every converter
   maps its source's components onto it.
 - **`nutrient_mapping.source` is an import FAMILY** (`fdc`, `bls`, `indb`,
@@ -34,7 +39,8 @@ The app reads only the `food_summary` materialized view plus
 
 - **`food.id` ranges** (avoid collisions): FDC = raw `fdc_id` (<10M),
   BLS 10M+, INDB 20M+, TBCA 30M+; next source starts at 40M+.
-  `food_nutrient` id bases: BLS 20M+, INDB 30M+, TBCA 40M+.
+  `food_nutrient` id bases: BLS 20M+ (nutrients 25+: 120M+), INDB 30M+,
+  TBCA 40M+.
 - **Category ids**: FDC 1–28, WWEIA/FNDDS 1002–9999, TBCA 30001+.
 - **`food_nutrient.origin`** vocabulary: `analysis | literature |
   calculated | label` (empty when unknown).
@@ -46,9 +52,15 @@ The app reads only the `food_summary` materialized view plus
 - **Nullable = honest**: a missing nutrient stays `NULL` (maps to dart
   `double?`), never `0`. Known gaps to respect: BLS has no trans fat; INDB
   has no trans fat and no B12; TBCA has no total sugars (only *added*
-  sugar — do NOT map it to canonical sugars).
+  sugar — do NOT map it to canonical sugars); Foundation Foods has only
+  total folate, no DFE; FNDDS has no B5 and no manganese; BLS has no
+  selenium, choline or caffeine.
+- **Definitions of 25–42**: folate is DFE, never total folate; vitamin E is
+  alpha-tocopherol, never total tocopherols; vitamin K is K1, never K1 + K2;
+  omega-3/6 only from isomer-specific values. A value that does not say
+  which 18:3 or 18:2 it is goes to 39 / 40, never to 35 / 38.
 - **Unit discipline**: converters normalize to canonical units at import
-  and document every factor in `nutrient_mapping` (e.g. BLS B6 µg→mg
+  and document every factor in `nutrient_mapping` (e.g. BLS B6, Cu, Mn µg→mg
   ×0.001; INDB SFA/MUFA/PUFA mg→g ×0.001; INDB vitamin D = D2 + D3).
 
 ## Repo map
@@ -58,6 +70,7 @@ sql/
   schema.sql        tables, food_summary view, RLS, indexes, storage bucket
   import_fdc.sql    psql \copy loaders (client-side; never the SQL Editor)
   import_bls.sql
+  import_extended_nutrients.sql  adds nutrients 25-42 to a filled database
 scripts/
   fdc/  download_fdc.py, fdc_to_ont_csv.py   (Foundation/SR/FNDDS/Branded)
   bls/  download_bls.py, bls_to_ont_csv.py   (BLS 4.0 xlsx)
@@ -67,6 +80,7 @@ scripts/
           translate_all.py      DeepL, DB-driven, all sources, per-source CSVs
   run_pipeline.py               orchestrates download/convert/schema/import
   test_against_source.py        validates DB/CSVs vs raw source data
+  test_extended_nutrients.py    converters + migration on small fixtures
 diagrams/multisource_food_schema.mermaid   schema ground truth
 ```
 
@@ -86,7 +100,7 @@ the first import truncates while the rest use `--append`.
   meta-lines from the `import_*.sql` files first. No live Postgres is
   available in most sandboxes.
 - **Data correctness**: `scripts/test_against_source.py` samples random
-  foods and re-derives description, short_title, and all 24 nutrients from
+  foods and re-derives description, short_title, and all 42 nutrients from
   the raw source files — run it in `--csv-dir` mode offline, or against the
   DB with `$SUPABASE_DB_URL`. It exits non-zero on any mismatch.
 - **Converters are tested on REAL data** before delivery; spot-check known

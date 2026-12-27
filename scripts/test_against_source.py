@@ -10,10 +10,10 @@ self-test would miss.
 Per sampled food it checks:
     * description        == raw source name
     * short_title        == first comma-segment of the raw name (BLS/FDC)
-    * all 24 canonical nutrients (energy, macros, minerals, vitamins)
-      in food_summary == the raw values, resolved with the same
-      per-nutrient priority + unit factors the converter uses (NULL-aware,
-      within a 2% tolerance for import rounding)
+    * all 42 canonical nutrients (1-24 in food_summary, 25-42 from
+      extended_nutrients_by_food_ids) == the raw values, resolved with the
+      same per-nutrient priority + unit factors the converter uses
+      (NULL-aware, within a 2% tolerance for import rounding)
     * BLS only: German food_translation == raw 'Lebensmittelbezeichnung'
 
 By default it checks the Supabase tables (food + food_summary +
@@ -51,12 +51,13 @@ sys.path.insert(0, str(HERE / "shared"))
 
 from fdc_to_ont_csv import (CANONICAL_NUTRIENTS, SOURCE_BY_DATA_TYPE,  # noqa: E402
                             short_title as fdc_short)
-from bls_to_ont_csv import (BLS_MAPPING, parse_amount,                 # noqa: E402
+from bls_to_ont_csv import (BLS_MAPPING, published_amount,             # noqa: E402
                             short_title as bls_short)
 
 TOL = 0.02          # 2% relative tolerance for floats (rounding at import)
 
-# canonical nutrient id -> food_summary column name (fixed by schema.sql)
+# canonical nutrient id -> column name, fixed by schema.sql: 1-24 in
+# food_summary, 25-42 in extended_nutrients_by_food_ids()
 NUTRIENT_COLUMN = {
     1: "energy_kcal_100",       2: "carbohydrates_100",  3: "fat_100",
     4: "proteins_100",          5: "sugars_100",         6: "saturated_fat_100",
@@ -67,6 +68,14 @@ NUTRIENT_COLUMN = {
     18: "phosphorus_100",       19: "vitamin_a_100",    20: "vitamin_c_100",
     21: "vitamin_d_100",        22: "vitamin_b6_100",   23: "vitamin_b12_100",
     24: "niacin_100",
+    25: "thiamin_100",          26: "riboflavin_100",
+    27: "pantothenic_acid_100", 28: "folate_dfe_100",   29: "vitamin_e_100",
+    30: "vitamin_k1_100",       31: "copper_100",       32: "manganese_100",
+    33: "selenium_100",         34: "choline_100",
+    35: "omega3_ala_100",       36: "omega3_epa_100",   37: "omega3_dha_100",
+    38: "omega6_la_100",        39: "undifferentiated_18_3_100",
+    40: "undifferentiated_18_2_100",
+    41: "caffeine_100",         42: "alcohol_100",
 }
 # reverse: FDC nutrient id -> (canonical id, priority) - same as the converter
 FDC_TO_CANON = {}
@@ -100,7 +109,7 @@ def build_fdc_index(source_dir: Path):
 
 
 def fdc_expected_nutrients(dataset_dir: Path, wanted: set[str]) -> dict:
-    """{fdc_id: {canonical_id: amount}} for the wanted ids - all 24
+    """{fdc_id: {canonical_id: amount}} for the wanted ids - all canonical
     nutrients, using the app's per-nutrient priority and the FNDDS
     legacy nutrient-number fallback. One pass over food_nutrient.csv."""
     nbr_to_id = {}
@@ -162,10 +171,9 @@ def build_bls_index(source_dir: Path):
         nutrients = {}
         for nid, options in BLS_MAPPING:
             for bls_code, factor in options:          # first present wins
-                col = code_col.get(bls_code)
-                if col is None:
+                if bls_code not in code_col:
                     continue
-                amount = parse_amount(row[col])
+                amount = published_amount(row, code_col, bls_code)
                 if amount is not None:
                     nutrients[nid] = round(amount * factor, 6)
                     break
@@ -182,7 +190,8 @@ def sample_from_db(db: str, n: int, sources: list[str]):
     import psycopg2
     from import_fdc import normalize_db_url
     conn = psycopg2.connect(normalize_db_url(db))
-    ncols = ", ".join(f"s.{NUTRIENT_COLUMN[i]}" for i in range(1, 25))
+    ncols = ", ".join(f"{'s' if i <= 24 else 'e'}.{c}"
+                      for i, c in NUTRIENT_COLUMN.items())
     with conn.cursor() as cur:
         cur.execute(f"""
             select f.source, f.source_code, f.description, f.short_title,
@@ -190,13 +199,15 @@ def sample_from_db(db: str, n: int, sources: list[str]):
                     where t.food_id = f.id and t.locale = 'de') as de,
                    {ncols}
             from food f join food_summary s on s.food_id = f.id
+            left join lateral
+                extended_nutrients_by_food_ids(array[f.id]) e on true
             where split_part(f.source,'_',1) = any(%s)
             order by random() limit %s""", (list(sources), n))
         cols = [c[0] for c in cur.description]
         rows = []
         for raw in cur.fetchall():
             d = dict(zip(cols, raw))
-            nutrients = {i: d.pop(NUTRIENT_COLUMN[i]) for i in range(1, 25)}
+            nutrients = {i: d.pop(c) for i, c in NUTRIENT_COLUMN.items()}
             d["nutrients"] = {k: (float(v) if v is not None else None)
                               for k, v in nutrients.items()}
             rows.append(d)
@@ -227,7 +238,7 @@ def sample_from_csv(csv_dir: Path, n: int):
             "source": r["source"], "source_code": r["source_code"],
             "description": r["description"], "short_title": r["short_title"],
             "de": de.get(r["id"]),
-            "nutrients": {i: vals.get(i) for i in range(1, 25)},
+            "nutrients": {i: vals.get(i) for i in NUTRIENT_COLUMN},
         })
     return out
 
@@ -274,8 +285,8 @@ def validate(rows, source_dir: Path, verbose: bool):
             print(f"  [ ok ] {source:14} {code:10} {field:20} = {actual!r}")
 
     def check_nutrients(source, code, db_nut, exp_nut):
-        """Compare all 24 canonical nutrients (NULL-aware)."""
-        for nid in range(1, 25):
+        """Compare all canonical nutrients (NULL-aware)."""
+        for nid in NUTRIENT_COLUMN:
             check(approx(db_nut.get(nid), exp_nut.get(nid)),
                   source, code, NUTRIENT_COLUMN[nid],
                   db_nut.get(nid), exp_nut.get(nid))
@@ -364,8 +375,8 @@ def main() -> None:
         by_src[r["source"]] = by_src.get(r["source"], 0) + 1
     print("  sampled per source: "
           + ", ".join(f"{s}={n}" for s, n in sorted(by_src.items())))
-    print("  checks per food: description, short_title, all 24 nutrients"
-          " (+ de_name for BLS)")
+    print(f"  checks per food: description, short_title, all "
+          f"{len(NUTRIENT_COLUMN)} nutrients (+ de_name for BLS)")
 
     checks, fails, per_source, per_field = validate(
         rows, args.source_dir, args.verbose)
