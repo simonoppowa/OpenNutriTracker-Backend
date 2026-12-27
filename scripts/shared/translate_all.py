@@ -33,7 +33,8 @@ Notes
 -----
 * DeepL free keys end in ':fx' (routed to api-free.deepl.com); paid keys
   go to api.deepl.com. Free tier = 500k chars/month.
-* food.description is always English, so DeepL source_lang=EN.
+* food.description is English, so DeepL source_lang=EN; TACO's is Portuguese
+  (SOURCE_LANG). A source already in the target language is skipped.
 * food_summary is locale-independent; the app joins food_translation, so no
   materialized-view refresh is needed after inserting translations.
 * Requires: pip install requests psycopg2-binary
@@ -65,6 +66,7 @@ from import_fdc import normalize_db_url          # noqa: E402  (same dir)
 BATCH_SIZE = 50            # DeepL maximum texts per request
 RETRIES = 3
 FIELDS = ["food_id", "locale", "description", "source", "ai_generated"]
+SOURCE_LANG = {"taco": "PT"}         # language of food.description, else EN
 DEEPL_TARGET = {"en": "EN-US", "pt": "PT-PT", "zh": "ZH-HANS"}
 
 
@@ -74,12 +76,13 @@ def deepl_url(api_key: str) -> str:
 
 
 def translate_batch(url: str, api_key: str, texts: list[str],
-                    target: str) -> list[str]:
+                    target: str, source_lang: str = "EN") -> list[str]:
     for attempt in range(1, RETRIES + 1):
         resp = requests.post(
             url,
             headers={"Authorization": f"DeepL-Auth-Key {api_key}"},
-            json={"text": texts, "source_lang": "EN", "target_lang": target},
+            json={"text": texts, "source_lang": source_lang,
+                  "target_lang": target},
             timeout=60,
         )
         if resp.status_code == 429 or resp.status_code >= 500:
@@ -173,6 +176,8 @@ def main() -> None:
         by_family: dict[str, list[tuple[int, str]]] = {}
         csv_paths: dict[str, Path] = {}
         for family, fid, desc in rows:
+            if SOURCE_LANG.get(family) == locale.split("-")[0].upper():
+                continue
             path = args.out_dir / family / f"food_translation_{locale}.csv"
             csv_paths[family] = path
             by_family.setdefault(family, []).append((fid, desc))
@@ -205,7 +210,8 @@ def main() -> None:
                 for i in range(0, len(items), BATCH_SIZE):
                     batch = items[i:i + BATCH_SIZE]
                     texts = translate_batch(
-                        url, args.api_key, [d for _, d in batch], deepl_target)
+                        url, args.api_key, [d for _, d in batch], deepl_target,
+                        SOURCE_LANG.get(family, "EN"))
                     if len(texts) != len(batch):
                         sys.exit("error: DeepL returned a different count")
                     w.writerows((fid, locale, txt, "machine", "true")
