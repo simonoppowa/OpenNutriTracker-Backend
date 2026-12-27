@@ -83,9 +83,12 @@ import zipfile
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
-# Canonical nutrients (= MealNutrimentsDBO fields in the app).
-# FDC ids listed in priority order; first one present per food wins.
-# All preferred ids already report in the canonical unit -> unit_factor 1.
+# Canonical nutrients. FDC ids listed in priority order; first one present
+# per food wins. All ids already report in the canonical unit -> unit_factor 1.
+#
+# 1-24 (= MealNutrimentsDBO fields in the app) are the columns of
+# food_summary. 25 and up are served by extended_nutrients_by_food_ids()
+# only. Ids are stored in food_nutrient: append, never renumber.
 # ---------------------------------------------------------------------------
 CANONICAL_NUTRIENTS = [
     # (id, name,                       unit,   rank, FDC nutrient ids)
@@ -113,6 +116,34 @@ CANONICAL_NUTRIENTS = [
     (22, "Vitamin B6",                 "MG",   220, ["1175"]),
     (23, "Vitamin B12",                "UG",   230, ["1178"]),
     (24, "Niacin (B3)",                "MG",   240, ["1167"]),
+    # ---- extended nutrients ----
+    (25, "Thiamin (B1)",               "MG",   250, ["1165"]),
+    (26, "Riboflavin (B2)",            "MG",   260, ["1166"]),
+    (27, "Pantothenic acid (B5)",      "MG",   270, ["1170"]),
+    # DFE = food folate + 1.7 x folic acid. Not 1177 (total) or 1187 (food):
+    # both understate fortified foods. Foundation Foods has only 1177.
+    (28, "Folate (DFE)",               "UG",   280, ["1190"]),
+    # Not 2068 "Vitamin E": that is the sum of all tocopherols.
+    (29, "Vitamin E (alpha-tocopherol)", "MG", 290, ["1109"]),
+    # Menaquinone-4 (1183) and dihydrophylloquinone (1184) are not in it.
+    (30, "Vitamin K1 (phylloquinone)", "UG",   300, ["1185"]),
+    (31, "Copper",                     "MG",   310, ["1098"]),
+    (32, "Manganese",                  "MG",   320, ["1101"]),
+    (33, "Selenium",                   "UG",   330, ["1103"]),
+    (34, "Choline",                    "MG",   340, ["1180"]),
+    # 2018 "PUFA 18:3 c" is no fallback: it includes gamma-linolenic (n-6).
+    (35, "Omega-3 ALA (18:3 n-3)",     "G",    350, ["1404"]),
+    # 2023 "20:5c" and 2025 "22:6 c" replace the n-3 ids in newer Foundation
+    # Foods; where a food has both ids the amounts are the same.
+    (36, "Omega-3 EPA (20:5 n-3)",     "G",    360, ["1278", "2023"]),
+    (37, "Omega-3 DHA (22:6 n-3)",     "G",    370, ["1272", "2025"]),
+    (38, "Omega-6 LA (18:2 n-6)",      "G",    380, ["1316"]),
+    # All 18:3 / 18:2 isomers together, the only form FNDDS and most of SR
+    # Legacy have. Never show these as omega-3 / omega-6 without saying so.
+    (39, "18:3, undifferentiated",     "G",    390, ["1270"]),
+    (40, "18:2, undifferentiated",     "G",    400, ["1269"]),
+    (41, "Caffeine",                   "MG",   410, ["1057"]),
+    (42, "Alcohol",                    "G",    420, ["1018"]),
 ]
 
 SOURCE_BY_DATA_TYPE = {

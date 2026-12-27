@@ -48,8 +48,10 @@ Notes
   collide with FDC ids (which reuse fdc_id, all < 10_000_000).
 * BLS has no trans-fat component -> trans_fat_100 stays NULL for BLS
   foods (correctly maps to `double?` in the app).
-* Vitamin B6 is reported in ug by BLS but canonical unit is mg ->
-  unit_factor 0.001. Everything else already matches.
+* Vitamin B6, copper and manganese are reported in ug by BLS but the
+  canonical unit is mg -> unit_factor 0.001. Everything else matches.
+* BLS has no selenium, choline or caffeine, and no undifferentiated
+  18:2 / 18:3 -> those stay NULL.
 * BLS 4.0 is Open Data under CC BY 4.0 (Max Rubner-Institut) - free to
   use and redistribute with attribution (cite MRI 2025, DOI
   10.25826/Data20251217-134202-0). Download with download_bls.py.
@@ -70,6 +72,9 @@ except ImportError:
 
 FOOD_ID_BASE = 10_000_000          # keep clear of FDC fdc_ids
 NUTRIENT_ID_BASE = 20_000_000
+# Nutrients above 24 count from here, so that the ids of the first 24 stay
+# what they were in databases filled before these existed.
+EXTENDED_NUTRIENT_ID_BASE = 120_000_000
 DEFAULT_SOURCE_DIR = Path("source") / "bls"  # what download_bls.py fills
 
 # ---------------------------------------------------------------------------
@@ -103,7 +108,27 @@ BLS_MAPPING = [
     (22, [("VITB6", 0.001)]),         # BLS: ug -> canonical mg
     (23, [("VITB12", 1)]),            # ug
     (24, [("NIA", 1)]),               # mg
+    (25, [("THIA", 1)]),              # mg
+    (26, [("RIBF", 1)]),              # mg
+    (27, [("PANTAC", 1)]),            # mg
+    (28, [("FOL", 1)]),               # ug DFE = FOLFD + 1.7 x FOLAC
+    (29, [("VITE", 1)]),              # alpha-tocopherol, mg
+    (30, [("VITK1", 1)]),             # ug; VITK would add K2 (menaquinones)
+    (31, [("CU", 0.001)]),            # BLS: ug -> canonical mg
+    (32, [("MN", 0.001)]),            # BLS: ug -> canonical mg
+    # 33 selenium, 34 choline: no BLS component
+    (35, [("F18:3CN3", 1)]),          # g
+    (36, [("F20:5CN3", 1)]),          # g
+    (37, [("F22:6CN3", 1)]),          # g
+    (38, [("F18:2CN6", 1)]),          # g
+    # 39, 40 undifferentiated 18:3 / 18:2, 41 caffeine: no BLS component
+    (42, [("ALC", 1)]),               # g
 ]
+
+# BLS always computes FOL, counting a part without data ('-') as 0. Raw
+# papaya and chives get a folate of 0 that way, so FOL is used only when
+# both parts are known.
+COMPUTED_FROM = {"FOL": ("FOLFD", "FOLAC")}
 
 ORIGIN_BY_HERKUNFT = {
     "analyse": "analysis",
@@ -139,6 +164,16 @@ def parse_amount(value) -> float | None:
         return float(s)
     except ValueError:
         return None
+
+
+def published_amount(row, value_col: dict, code: str) -> float | None:
+    """A component's amount in the BLS unit; None when there is no data."""
+    for part in COMPUTED_FROM.get(code, ()):
+        raw = row[value_col[part]] if part in value_col else None
+        below_limit = str(raw or "").strip().startswith("<")   # <LOD, <LOQ
+        if parse_amount(raw) is None and not below_limit:
+            return None
+    return parse_amount(row[value_col[code]])
 
 
 def convert(data_xlsx: Path, components_xlsx: Path, out_dir: Path) -> None:
@@ -199,6 +234,7 @@ def convert(data_xlsx: Path, components_xlsx: Path, out_dir: Path) -> None:
     seen_codes: set[str] = set()
     unknown_origins: set[str] = set()
     next_fn_id = NUTRIENT_ID_BASE
+    next_extended_id = EXTENDED_NUTRIENT_ID_BASE
 
     for row in rows:
         bls_code = str(row[0] or "").strip()
@@ -226,7 +262,7 @@ def convert(data_xlsx: Path, components_xlsx: Path, out_dir: Path) -> None:
             })
         for nid, options in lookup.items():
             for code, factor, _prio in options:
-                amount = parse_amount(row[value_col[code]])
+                amount = published_amount(row, value_col, code)
                 if amount is None:
                     continue
                 herkunft = str(row[herkunft_col.get(code, 0)] or "").strip() \
@@ -241,8 +277,13 @@ def convert(data_xlsx: Path, components_xlsx: Path, out_dir: Path) -> None:
                     origin = ""
                 ref = str(row[referenz_col.get(code, 0)] or "").strip() \
                     if code in referenz_col else ""
+                if nid <= 24:
+                    fn_id, next_fn_id = next_fn_id, next_fn_id + 1
+                else:
+                    fn_id, next_extended_id = (next_extended_id,
+                                               next_extended_id + 1)
                 food_nutrients.append({
-                    "id": next_fn_id,
+                    "id": fn_id,
                     "food_id": food_id,
                     "nutrient_id": nid,
                     "amount": round(amount * factor, 6),
@@ -252,7 +293,6 @@ def convert(data_xlsx: Path, components_xlsx: Path, out_dir: Path) -> None:
                     "min": "",
                     "max": "",
                 })
-                next_fn_id += 1
                 break                      # first available option wins
     wb.close()
 
