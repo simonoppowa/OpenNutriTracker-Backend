@@ -15,6 +15,7 @@ Per sampled food it checks:
       per-nutrient priority + unit factors the converter uses (NULL-aware,
       within a 2% tolerance for import rounding)
     * BLS only: German food_translation == raw 'Lebensmittelbezeichnung'
+    * TACO only: Portuguese food_translation == the published name
 
 By default it checks the Supabase tables (food + food_summary +
 food_translation) against the raw source data. Pass --csv-dir to instead
@@ -30,6 +31,12 @@ Usage:
     # offline: validate converted CSVs (no DB):
     python test_against_source.py --csv-dir out/fdc --source-dir source \
         --source fdc --samples 100
+
+    # TACO is not sampled by default; from the DB, or offline with --csv-dir:
+    python test_against_source.py --source taco --samples 100
+
+TACO's expected values come from its converter's own reading of the
+workbook: they catch a damaged CSV or import, not a wrong mapping.
 
 Requires: psycopg2-binary (for --db), openpyxl (for BLS).
 Exit code 0 = all checks passed, 1 = at least one mismatch.
@@ -47,12 +54,17 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "fdc"))
 sys.path.insert(0, str(HERE / "bls"))
+sys.path.insert(0, str(HERE / "taco"))
 sys.path.insert(0, str(HERE / "shared"))
 
 from fdc_to_ont_csv import (CANONICAL_NUTRIENTS, SOURCE_BY_DATA_TYPE,  # noqa: E402
                             short_title as fdc_short)
 from bls_to_ont_csv import (BLS_MAPPING, parse_amount,                 # noqa: E402
                             short_title as bls_short)
+from taco_to_ont_csv import (LOCALE as TACO_LOCALE, SourceError,       # noqa: E402
+                             discover as taco_file, food_amounts,
+                             read_foods as read_taco,
+                             short_title as taco_short)
 
 TOL = 0.02          # 2% relative tolerance for floats (rounding at import)
 
@@ -177,6 +189,19 @@ def build_bls_index(source_dir: Path):
     return idx
 
 
+# ---------------------------------------------------------------- TACO origin
+def build_taco_index(source_dir: Path):
+    """TACO food number -> {name, nutrients:{canonical_id: amount}}."""
+    try:
+        return {str(f["number"]): {
+                    "name": f["name"],
+                    "nutrients": {nid: amount for nid, (amount, _)
+                                  in food_amounts(f).items()}}
+                for f in read_taco(taco_file(source_dir / "taco"))}
+    except SourceError as e:
+        sys.exit(f"error: {e}")
+
+
 # ----------------------------------------------------------------- actual rows
 def sample_from_db(db: str, n: int, sources: list[str]):
     import psycopg2
@@ -188,10 +213,12 @@ def sample_from_db(db: str, n: int, sources: list[str]):
             select f.source, f.source_code, f.description, f.short_title,
                    (select t.description from food_translation t
                     where t.food_id = f.id and t.locale = 'de') as de,
+                   (select t.description from food_translation t
+                    where t.food_id = f.id and t.locale = %s) as pt,
                    {ncols}
             from food f join food_summary s on s.food_id = f.id
             where split_part(f.source,'_',1) = any(%s)
-            order by random() limit %s""", (list(sources), n))
+            order by random() limit %s""", (TACO_LOCALE, list(sources), n))
         cols = [c[0] for c in cur.description]
         rows = []
         for raw in cur.fetchall():
@@ -213,12 +240,14 @@ def sample_from_csv(csv_dir: Path, n: int):
             if (r.get("amount") or "").strip():
                 nut.setdefault(r["food_id"], {})[int(r["nutrient_id"])] = \
                     float(r["amount"])
-    de = {}
+    de, pt = {}, {}
     ft = csv_dir / "food_translation.csv"
     if ft.exists():
         for r in read_csv(ft):
             if r.get("locale") == "de":
                 de[r["food_id"]] = r["description"]
+            elif r.get("locale") == TACO_LOCALE:
+                pt[r["food_id"]] = r["description"]
     picks = random.sample(foods, min(n, len(foods)))
     out = []
     for r in picks:
@@ -226,7 +255,7 @@ def sample_from_csv(csv_dir: Path, n: int):
         out.append({
             "source": r["source"], "source_code": r["source_code"],
             "description": r["description"], "short_title": r["short_title"],
-            "de": de.get(r["id"]),
+            "de": de.get(r["id"]), "pt": pt.get(r["id"]),
             "nutrients": {i: vals.get(i) for i in range(1, 25)},
         })
     return out
@@ -245,12 +274,15 @@ def preflight(rows, source_dir: Path) -> None:
                               or list(source_dir.rglob("*Daten*.xlsx"))):
         sys.exit(f"error: no BLS *Daten*.xlsx under {source_dir}/bls - "
                  f"wrong --source-dir? run download_bls.py first.")
+    if "taco" in fams:
+        taco_file(source_dir / "taco")           # exits when there is none
 
 
 def validate(rows, source_dir: Path, verbose: bool):
     preflight(rows, source_dir)
     fdc_idx = None
     bls_idx = None
+    taco_idx = None
     checks = 0
     fails = 0
     per_source = {}          # source -> [checks, fails]
@@ -321,6 +353,21 @@ def validate(rows, source_dir: Path, verbose: bool):
             if raw["name_de"]:
                 check(r["de"] == raw["name_de"], r["source"], code,
                       "de_name", r["de"], raw["name_de"])
+        elif fam == "taco":
+            if taco_idx is None:
+                taco_idx = build_taco_index(source_dir)
+            raw = taco_idx.get(code)
+            if not raw:
+                check(False, r["source"], code, "in-source", "missing", "present")
+                continue
+            check(r["description"] == raw["name"], r["source"], code,
+                  "description", r["description"], raw["name"])
+            check(r["short_title"] == taco_short(raw["name"]), r["source"],
+                  code, "short_title", r["short_title"],
+                  taco_short(raw["name"]))
+            check_nutrients(r["source"], code, r["nutrients"], raw["nutrients"])
+            check(r["pt"] == raw["name"], r["source"], code,
+                  "pt_name", r["pt"], raw["name"])
     return checks, fails, per_source, per_field
 
 
@@ -332,8 +379,9 @@ def main() -> None:
                     help="validate converted CSVs offline instead of the DB")
     ap.add_argument("--source-dir", type=Path, default=Path("source"),
                     help="raw origin data folder (default: ./source)")
-    ap.add_argument("--source", nargs="+", choices=["fdc", "bls"],
-                    default=["fdc", "bls"], help="sources to sample (DB mode)")
+    ap.add_argument("--source", nargs="+", choices=["fdc", "bls", "taco"],
+                    default=["fdc", "bls"], help="sources to sample (DB mode; "
+                    "default: fdc bls)")
     ap.add_argument("--samples", type=int, default=50)
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("-v", "--verbose", action="store_true",
@@ -365,7 +413,7 @@ def main() -> None:
     print("  sampled per source: "
           + ", ".join(f"{s}={n}" for s, n in sorted(by_src.items())))
     print("  checks per food: description, short_title, all 24 nutrients"
-          " (+ de_name for BLS)")
+          " (+ de_name for BLS, pt_name for TACO)")
 
     checks, fails, per_source, per_field = validate(
         rows, args.source_dir, args.verbose)
