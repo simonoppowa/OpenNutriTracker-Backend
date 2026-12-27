@@ -258,7 +258,8 @@ create index if not exists idx_food_tag_tag on food_tag (tag_id);
 -- ---------- 6. App-facing materialized view -----------------
 -- The Flutter app queries ONLY this view (+ food_translation for i18n).
 -- Nutrient pivot follows MealNutrimentsDBO; canonical nutrient ids are
--- fixed by fdc_to_ont_csv.py (1=energy ... 24=niacin).
+-- fixed by fdc_to_ont_csv.py (1=energy ... 24=niacin). Nutrients 25-42
+-- are not in it: see extended_nutrients_by_food_ids in 6b.
 
 -- True when portions_by_food_ids (6b) would return at least one row for the
 -- food: the same predicate, kept in one place so the two cannot drift.
@@ -653,6 +654,69 @@ grant execute on function portion_labels_by_food_ids(bigint[], text)
     to anon, authenticated;
 revoke execute on function portions_by_food_ids(bigint[], text) from public;
 grant execute on function portions_by_food_ids(bigint[], text)
+    to anon, authenticated;
+
+-- The nutrients beyond the first 24, for the foods the app is about to show.
+-- Not columns of food_summary: each search returns up to a hundred whole
+-- rows of it and would grow by 18 values a row. One row per food that has at
+-- least one of the values, NULL where the source has none. No row at all
+-- means none is known; it never means 0.
+-- Migration 2026-12-27_extended_nutrients.sql.
+create or replace function extended_nutrients_by_food_ids(ids bigint[])
+returns table (
+    food_id                    bigint,
+    thiamin_100                numeric,
+    riboflavin_100             numeric,
+    pantothenic_acid_100       numeric,
+    folate_dfe_100             numeric,
+    vitamin_e_100              numeric,
+    vitamin_k1_100             numeric,
+    copper_100                 numeric,
+    manganese_100              numeric,
+    selenium_100               numeric,
+    choline_100                numeric,
+    omega3_ala_100             numeric,
+    omega3_epa_100             numeric,
+    omega3_dha_100             numeric,
+    omega6_la_100              numeric,
+    undifferentiated_18_3_100  numeric,
+    undifferentiated_18_2_100  numeric,
+    caffeine_100               numeric,
+    alcohol_100                numeric
+)
+language sql
+stable
+security invoker
+set search_path = public, pg_temp
+as $$
+    select
+        fn.food_id,
+        max(fn.amount) filter (where fn.nutrient_id = 25),
+        max(fn.amount) filter (where fn.nutrient_id = 26),
+        max(fn.amount) filter (where fn.nutrient_id = 27),
+        max(fn.amount) filter (where fn.nutrient_id = 28),
+        max(fn.amount) filter (where fn.nutrient_id = 29),
+        max(fn.amount) filter (where fn.nutrient_id = 30),
+        max(fn.amount) filter (where fn.nutrient_id = 31),
+        max(fn.amount) filter (where fn.nutrient_id = 32),
+        max(fn.amount) filter (where fn.nutrient_id = 33),
+        max(fn.amount) filter (where fn.nutrient_id = 34),
+        max(fn.amount) filter (where fn.nutrient_id = 35),
+        max(fn.amount) filter (where fn.nutrient_id = 36),
+        max(fn.amount) filter (where fn.nutrient_id = 37),
+        max(fn.amount) filter (where fn.nutrient_id = 38),
+        max(fn.amount) filter (where fn.nutrient_id = 39),
+        max(fn.amount) filter (where fn.nutrient_id = 40),
+        max(fn.amount) filter (where fn.nutrient_id = 41),
+        max(fn.amount) filter (where fn.nutrient_id = 42)
+    from food_nutrient fn
+    where fn.food_id = any (ids)
+      and fn.nutrient_id between 25 and 42
+    group by fn.food_id
+$$;
+
+revoke execute on function extended_nutrients_by_food_ids(bigint[]) from public;
+grant execute on function extended_nutrients_by_food_ids(bigint[])
     to anon, authenticated;
 
 -- ---------- 8. Storage --------------------------------------

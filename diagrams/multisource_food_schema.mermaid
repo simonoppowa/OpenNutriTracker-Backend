@@ -26,7 +26,7 @@ erDiagram
     }
 
     nutrient {
-        int id PK "NN - canonical list (24 = MealNutrimentsDBO)"
+        int id PK "NN - canonical list (1-24 = MealNutrimentsDBO, 25-42 extended)"
         text name "NN"
         text unit_name "NN - G | MG | UG | KCAL"
         numeric rank "NULL - FUTURE: display order in nutrient panel"
@@ -130,7 +130,7 @@ erDiagram
         text serving_unit "NULL"
         text serving_size "NULL"
         numeric energy_kcal_100 "NULL"
-        numeric macros_and_micros_100 "NULL - all 24 MealNutrimentsDBO columns (dart: double?)"
+        numeric macros_and_micros_100 "NULL - nutrients 1-24; 25-42 via extended_nutrients_by_food_ids()"
         bool has_portion "NN - food_has_deliverable_portion(food_id) at refresh; the app's search cut reads it"
     }
 

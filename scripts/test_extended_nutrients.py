@@ -20,6 +20,11 @@ DOI 10.25826/Data20251217-134202-0).
 from __future__ import annotations
 
 import csv
+import json
+import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import types
@@ -29,6 +34,9 @@ from io import StringIO
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
+SQL = SCRIPTS.parent / "sql"
+MIGRATION = SQL / "migrations" / "2026-12-27_extended_nutrients.sql"
+TOP_UP = SQL / "import_extended_nutrients.sql"
 FIXTURES = SCRIPTS / "testdata" / "extended_nutrients"
 FDC_DIRS = [FIXTURES / "fdc" / d for d in ("foundation", "sr_legacy", "fndds")]
 
@@ -330,6 +338,291 @@ class Validator(Converted):
             text.replace(",31,0.40961,", ",31,409.61,"), "utf-8")
         _, fails, _, fields = self.run_on(broken)
         self.assertEqual((fails, fields["copper_100"][1]), (1, 1))
+
+
+# What schema.sql expects of a Supabase project.
+SUPABASE_STUB = """
+create role anon; create role authenticated; 
+create role service_role bypassrls;
+grant usage on schema public to anon, authenticated, service_role;
+alter default privileges in schema public
+    grant select on tables to anon, authenticated, service_role;
+create schema storage;
+create table storage.buckets (id text primary key, name text, public boolean);
+"""
+
+
+@unittest.skipUnless(shutil.which("initdb") and shutil.which("pg_ctl")
+                     and shutil.which("psql"), "no Postgres server installed")
+class Database(Converted):
+    """The steps a maintainer runs on the live database, on a throwaway one."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # Short path: a unix socket path is limited to about 100 bytes.
+        cls.pg = Path(tempfile.mkdtemp(prefix="ontpg"))
+        cls.addClassCleanup(shutil.rmtree, cls.pg, ignore_errors=True)
+        cls.env = {k: v for k, v in os.environ.items()
+                   if not k.startswith("PG") and k != "SUPABASE_DB_URL"}
+        cls.env.update(PGHOST=str(cls.pg), PGUSER="postgres", PGPORT="5432",
+                       PGDATABASE="postgres", LC_ALL="C")
+        cls.command("initdb", "-D", cls.pg / "data", "-U", "postgres",
+                    "-A", "trust", "-E", "UTF8", "--locale=C", "--no-sync")
+        cls.command("pg_ctl", "-D", cls.pg / "data", "-l", cls.pg / "log",
+                    "-w", "-o", f"-k {cls.pg} -c listen_addresses=''",
+                    "start")
+        cls.addClassCleanup(cls.command, "pg_ctl", "-D", cls.pg / "data",
+                            "-m", "immediate", "stop")
+        cls.psql("postgres", SUPABASE_STUB)
+
+        # The CSVs as the converters wrote them before the new nutrients.
+        cls.old = cls.out / "old"
+        for src in ("fdc", "bls"):
+            shutil.copytree(cls.out / src, cls.old / src)
+            for name, key in (("nutrient", "id"), ("food_nutrient", "nutrient_id"),
+                              ("nutrient_mapping", "nutrient_id")):
+                path = cls.old / src / f"{name}.csv"
+                if path.exists():
+                    rows = rows_of(path)
+                    with open(path, "w", newline="", encoding="utf-8") as fh:
+                        w = csv.DictWriter(fh, rows[0])
+                        w.writeheader()
+                        w.writerows(r for r in rows if int(r[key]) <= 24)
+
+        # "live": the state of a database in use today. The BLS import file
+        # now asks for the new nutrients first, so its check is taken out.
+        cls.psql("postgres", "create database live")
+        cls.psql("live", SUPABASE_STUB.split(";", 3)[3])
+        cls.run_file("live", SQL / "schema.sql")
+        cls.psql("live", "drop function extended_nutrients_by_food_ids(bigint[])")
+        cls.run_file("live", SQL / "import_fdc.sql", cls.old / "fdc")
+        text = (SQL / "import_bls.sql").read_text("utf-8")
+        old_import = cls.out / "old_import_bls.sql"
+        old_import.write_text(re.sub(r"do \$\$.*?end \$\$;", "", text, count=1,
+                                     flags=re.S), "utf-8")
+        cls.run_file("live", old_import, cls.old / "bls")
+        cls.psql("live", """
+            insert into food_translation (food_id, locale, description, source)
+            values (2706284, 'fr', 'Saumon cru', 'verified');
+            refresh materialized view food_summary""")
+
+    @classmethod
+    def command(cls, *cmd, cwd=None, stdin=None, ok=True):
+        done = subprocess.run([str(c) for c in cmd], cwd=cwd, env=cls.env,
+                              input=stdin, text=True, encoding="utf-8",
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if ok and done.returncode:
+            raise AssertionError(f"{cmd[0]} failed:\n{done.stdout[-3000:]}")
+        return done
+
+    @classmethod
+    def psql(cls, db, sql):
+        return cls.command("psql", "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1",
+                           "-d", db, stdin=sql).stdout.strip()
+
+    @classmethod
+    def run_file(cls, db, path, cwd=None, ok=True):
+        return cls.command("psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", db,
+                           "-f", path, cwd=cwd, ok=ok)
+
+    def setUp(self):
+        self.psql("postgres", "drop database if exists t")
+        self.psql("postgres", "create database t template live")
+
+    def top_up(self, folder=None):
+        for src in ("fdc", "bls"):
+            self.run_file("t", TOP_UP, (folder or self.out) / src)
+
+    def extended(self, db="t"):
+        """{source_code: {nutrient id: amount or None}} from the function."""
+        rows = self.psql(db, """
+            select f.source_code, row_to_json(e)
+            from extended_nutrients_by_food_ids(
+                     (select array_agg(id) from food)) e
+            join food f on f.id = e.food_id""")
+        column = {c: i for i, c in validator.NUTRIENT_COLUMN.items()}
+        found = {}
+        for line in rows.splitlines():
+            code, row = line.split("|", 1)
+            row = json.loads(row)
+            row.pop("food_id")
+            found[code] = {column[c]: v for c, v in row.items()}
+        return found
+
+    def expected(self):
+        found = {}
+        for food in (self.fdc, self.bls):
+            for code, vals in food.items():
+                if any(n > 24 for n in vals):
+                    found[code] = {n: vals.get(n) for n in EXTENDED}
+        return found
+
+    def what_the_app_reads(self):
+        """Rows, columns, types, order, definitions and grants of everything
+        a released app version calls."""
+        return self.psql("t", """
+            select row_to_json(s) from food_summary s order by food_id;
+            select * from search_food_summary('salmon');
+            select * from search_food_summary('milk', array['fdc_foundation']);
+            select * from search_food_translation('Hafer', 'de');
+            select * from food_summary_by_ids(array[2706284, 10000000]);
+            select * from portions_by_food_ids(array[2706284], 'fr');
+            select * from portion_labels_by_food_ids(array[2706284], 'fr');
+            select * from food_translation order by food_id, locale;
+            select attnum, attname, atttypid::regtype from pg_attribute
+             where attrelid = 'food_summary'::regclass order by 1;
+            select oid, relfilenode, relacl from pg_class
+             where relname = 'food_summary';
+            select oid, pg_get_functiondef(oid), proacl from pg_proc
+             where pronamespace = 'public'::regnamespace and prolang =
+                   (select oid from pg_language where lanname = 'sql')
+               and proname <> 'extended_nutrients_by_food_ids' order by oid;
+            select * from food_nutrient where nutrient_id <= 24 order by id;
+            select * from food order by id""")
+
+    def test_nothing_a_released_app_reads_changes(self):
+        before = self.what_the_app_reads()
+        self.assertIn("Saumon cru", before)
+        self.assertIn("Fish, salmon, raw", before)
+        self.run_file("t", MIGRATION)
+        self.assertEqual(self.what_the_app_reads(), before)
+        self.top_up()
+        self.assertEqual(self.what_the_app_reads(), before)
+        self.psql("t", "refresh materialized view food_summary")
+        rows = "select row_to_json(s) from food_summary s order by food_id"
+        self.assertEqual(self.psql("t", rows), self.psql("live", rows))
+
+    def test_the_function_serves_what_was_converted(self):
+        self.run_file("t", MIGRATION)
+        self.assertEqual(self.extended(), {})           # before the import
+        self.top_up()
+        self.assertEqual(self.extended(), self.expected())
+        self.assertIsNone(self.extended()["2706284"][ALA])
+
+    def test_repeating_everything_changes_nothing(self):
+        self.run_file("t", MIGRATION)
+        self.top_up()
+        rows = "select * from food_nutrient order by id"
+        before = self.psql("t", rows)
+        self.run_file("t", MIGRATION)
+        self.top_up()
+        self.assertEqual(self.psql("t", rows), before)
+
+    def test_a_second_import_brings_changed_and_removed_values(self):
+        self.run_file("t", MIGRATION)
+        self.top_up()
+        newer = self.out / "newer"
+        shutil.copytree(self.out / "fdc", newer)
+        self.addCleanup(shutil.rmtree, newer)
+        path = newer / "food_nutrient.csv"
+        lines = path.read_text("utf-8").splitlines(keepends=True)
+        out = []
+        for line in lines:
+            _, food, nutrient, *_ = line.split(",")
+            if (food, nutrient) == (Fdc.SALMON, str(SELENIUM)):
+                line = line.replace(",25.8,", ",30.1,")
+            if (food, nutrient) != (Fdc.SALMON, str(CHOLINE)):
+                out.append(line)
+        path.write_text("".join(out), "utf-8")
+        self.run_file("t", TOP_UP, newer)
+        want = self.expected()
+        want[Fdc.SALMON].update({SELENIUM: 30.1, CHOLINE: None})
+        self.assertEqual(self.extended(), want)
+
+    def test_a_new_database_ends_up_with_the_same_values(self):
+        self.psql("postgres", "drop database if exists fresh")
+        self.psql("postgres", "create database fresh")
+        self.psql("fresh", SUPABASE_STUB.split(";", 3)[3])
+        self.run_file("fresh", SQL / "schema.sql")
+        for _ in range(2):                  # the second replaces the first
+            self.run_file("fresh", SQL / "import_fdc.sql", self.out / "fdc")
+            self.run_file("fresh", SQL / "import_bls.sql", self.out / "bls")
+        self.run_file("t", MIGRATION)
+        self.top_up()
+        self.assertEqual(self.extended("fresh"), self.expected())
+        for rows in ("select * from food_nutrient order by id",
+                     "select * from nutrient order by id",
+                     "select * from nutrient_mapping order by 1, 2",
+                     "select pg_get_functiondef("
+                     "'extended_nutrients_by_food_ids'::regproc)"):
+            self.assertEqual(self.psql("fresh", rows), self.psql("t", rows))
+
+    def test_foods_are_matched_by_code_not_by_id(self):
+        # BLS ids follow the file order, so they can differ between runs.
+        self.psql("t", """
+            alter table food_nutrient drop constraint food_nutrient_food_id_fkey;
+            alter table food_translation drop constraint food_translation_food_id_fkey;
+            update food_nutrient set food_id = food_id + 500 where food_id >= 10000000;
+            update food_translation set food_id = food_id + 500 where food_id >= 10000000;
+            update food set id = id + 500 where source = 'bls'""")
+        self.run_file("t", MIGRATION)
+        self.top_up()
+        self.assertEqual(self.extended(), self.expected())
+
+    def test_the_undo_in_the_header_restores_the_old_state(self):
+        everything = ("select * from food_nutrient order by id;"
+                      "select * from nutrient order by id;"
+                      "select * from nutrient_mapping order by 1, 2;"
+                      "select proname from pg_proc where pronamespace ="
+                      " 'public'::regnamespace order by 1")
+        before = self.psql("t", everything)
+        self.run_file("t", MIGRATION)
+        self.top_up()
+        undo = re.search(r"-- To undo it.*?\n((?:--   [^\n]*\n)+)",
+                         MIGRATION.read_text("utf-8"), re.S).group(1)
+        self.psql("t", undo.replace("--   ", ""))
+        self.assertEqual(self.psql("t", everything), before)
+
+    def refused(self, path, folder, message):
+        before = self.psql("t", "select * from food_nutrient order by id;"
+                                "select * from food order by id")
+        done = self.run_file("t", path, folder, ok=False)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(message, done.stdout)
+        self.assertEqual(self.psql("t", "select * from food_nutrient order by id;"
+                                        "select * from food order by id"), before)
+
+    def test_imports_refuse_to_run_before_the_migration(self):
+        self.refused(TOP_UP, self.out / "fdc", "nutrients 25-42 missing")
+        self.refused(SQL / "import_bls.sql", self.out / "bls",
+                     "nutrients missing")
+
+    def test_the_top_up_refuses_csvs_without_the_new_nutrients(self):
+        self.run_file("t", MIGRATION)
+        self.top_up()
+        self.refused(TOP_UP, self.old / "fdc", "no nutrient above 24")
+
+    def test_the_top_up_refuses_foods_that_are_not_there(self):
+        self.run_file("t", MIGRATION)
+        self.psql("t", "delete from food where source = 'bls'")
+        self.refused(TOP_UP, self.out / "bls", "none of the foods")
+
+    def test_the_migration_stops_when_an_id_is_taken(self):
+        self.psql("t", "insert into nutrient values (30, 'Iodine', 'UG', 1)")
+        self.refused(MIGRATION, None, 'nutrient 30 is "Iodine"')
+        self.assertEqual(self.psql("t", "select count(*) from nutrient"), "25")
+
+    def test_the_app_may_call_it_and_nobody_else(self):
+        self.run_file("t", MIGRATION)
+        self.top_up()
+        call = "select count(*) from extended_nutrients_by_food_ids(array[2706284])"
+        for role in ("anon", "authenticated", "service_role"):
+            self.assertEqual(
+                self.psql("t", f"set role {role}; {call}").splitlines()[-1], "1")
+        acl = self.psql("t", "select proacl from pg_proc where proname ="
+                             " 'extended_nutrients_by_food_ids'")
+        self.assertNotRegex(acl, r"[{,]=X")                     # not PUBLIC
+
+    def test_odd_id_lists(self):
+        self.run_file("t", MIGRATION)
+        self.top_up()
+        for ids, n in (("array[2706284, 2706284]", "1"), ("array[1]", "0"),
+                       ("'{}'", "0"), ("null", "0"),
+                       ("array[2705383]", "0")):             # Milk, human
+            self.assertEqual(self.psql(
+                "t", f"select count(*) from extended_nutrients_by_food_ids({ids})"),
+                n, ids)
 
 
 if __name__ == "__main__":
